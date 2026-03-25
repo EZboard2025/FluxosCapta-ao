@@ -1258,7 +1258,34 @@ body {
 .lc-insta { background: #FCE7F3; color: #C026D3; }
 .lc-link:hover { opacity: 0.8; }
 
-.lc-outreach { border-top: 1px solid var(--gray-100); padding-top: 14px; }
+.lc-section-title {
+  font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;
+  color: var(--gray-400); margin: 16px 0 8px; padding-top: 12px; border-top: 1px solid var(--gray-100);
+}
+
+.lc-section-title:first-child { margin-top: 0; padding-top: 0; border-top: none; }
+
+.lc-detail {
+  font-size: 13px; color: var(--gray-600); line-height: 1.6; margin-bottom: 8px;
+}
+
+.lc-detail strong { color: var(--gray-800); }
+
+.lc-justificativa {
+  font-size: 13px; color: var(--gray-700); line-height: 1.6; margin-bottom: 8px;
+  background: var(--green-bg); padding: 10px 12px; border-radius: 8px; border-left: 3px solid var(--green-primary);
+}
+
+.lc-justificativa strong { color: var(--green-dark); }
+
+.lc-fontes {
+  font-size: 11px; color: var(--gray-400); margin-top: 12px; padding-top: 8px;
+  border-top: 1px solid var(--gray-100); line-height: 1.5;
+}
+
+.lc-fontes strong { color: var(--gray-500); }
+
+.lc-outreach { border-top: 1px solid var(--gray-100); padding-top: 14px; margin-top: 12px; }
 .lc-outreach-title { font-size: 13px; font-weight: 600; color: var(--gray-700); margin-bottom: 10px; }
 
 .lc-msg { margin-bottom: 12px; }

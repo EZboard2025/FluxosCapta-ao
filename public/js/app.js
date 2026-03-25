@@ -459,6 +459,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
     container.innerHTML = leads.map((l, i) => {
       const ini = (l.contato_nome || "?").split(" ").map(n => n[0]).slice(0, 2).join("").toUpperCase();
+      const conf = l.confianca || "media";
+      const confLabel = { alta: "Alta confiança", media: "Confiança média", baixa: "Dados estimados" };
+      const confColor = { alta: "var(--green-primary)", media: "var(--orange)", baixa: "var(--red)" };
       return `
       <div class="lc" id="lead-${i}">
         <div class="lc-header" onclick="toggleLead(${i})">
@@ -467,15 +470,27 @@ document.addEventListener("DOMContentLoaded", () => {
             <strong>${escapeHtml(l.empresa_nome)}</strong>
             <small>${escapeHtml(l.empresa_descricao || "")}</small>
           </div>
+          <span style="font-size:11px;color:${confColor[conf] || confColor.media};font-weight:600;flex-shrink:0;">${confLabel[conf] || ""}</span>
           <span class="lc-arrow" id="arrow-${i}">&#9660;</span>
         </div>
         <div class="lc-body" id="body-${i}" style="display:none;">
+
+          <div class="lc-section-title">Sobre a empresa</div>
           <div class="lc-tags">
+            ${l.empresa_setor ? `<span>${escapeHtml(l.empresa_setor)}</span>` : ""}
             ${l.empresa_porte ? `<span>${escapeHtml(l.empresa_porte)}</span>` : ""}
+            ${l.empresa_num_funcionarios ? `<span>${escapeHtml(l.empresa_num_funcionarios)} func.</span>` : ""}
             ${l.empresa_localizacao ? `<span>${escapeHtml(l.empresa_localizacao)}</span>` : ""}
-            ${l.empresa_website ? `<span><a href="${escapeHtml(l.empresa_website)}" target="_blank">${escapeHtml(l.empresa_website.replace(/^https?:\/\//, ""))}</a></span>` : ""}
+            ${l.empresa_fundacao ? `<span>Fundada: ${escapeHtml(l.empresa_fundacao)}</span>` : ""}
+            ${l.empresa_receita_estimada && l.empresa_receita_estimada !== "desconhecido" ? `<span>Receita: ${escapeHtml(l.empresa_receita_estimada)}</span>` : ""}
+            ${l.empresa_website && l.empresa_website !== "desconhecido" ? `<span><a href="${escapeHtml(l.empresa_website)}" target="_blank">${escapeHtml(l.empresa_website.replace(/^https?:\/\//, ""))}</a></span>` : ""}
           </div>
-          ${l.contato_nome ? `
+          ${l.empresa_tecnologias && l.empresa_tecnologias !== "desconhecido" ? `<div class="lc-detail"><strong>Tecnologias:</strong> ${escapeHtml(l.empresa_tecnologias)}</div>` : ""}
+          ${l.empresa_desafios ? `<div class="lc-detail"><strong>Desafios que resolvemos:</strong> ${escapeHtml(l.empresa_desafios)}</div>` : ""}
+          ${l.justificativa_icp ? `<div class="lc-justificativa"><strong>Por que é um bom ICP:</strong> ${escapeHtml(l.justificativa_icp)}</div>` : ""}
+
+          <div class="lc-section-title">Decisor / Tomador de decisão</div>
+          ${l.contato_nome && l.contato_nome !== "Não identificado" ? `
           <div class="lc-contato">
             <div class="lc-avatar">${ini}</div>
             <div>
@@ -483,17 +498,23 @@ document.addEventListener("DOMContentLoaded", () => {
               <div class="lc-contato-cargo">${escapeHtml(l.contato_cargo || "")}</div>
             </div>
           </div>
+          ${l.contato_bio && l.contato_bio !== "Informação não disponível publicamente" ? `<div class="lc-detail"><strong>Bio:</strong> ${escapeHtml(l.contato_bio)}</div>` : ""}
+          ${l.contato_historico && l.contato_historico !== "Informação não disponível publicamente" ? `<div class="lc-detail"><strong>Histórico:</strong> ${escapeHtml(l.contato_historico)}</div>` : ""}
+          ${l.contato_interesses ? `<div class="lc-detail"><strong>Interesses:</strong> ${escapeHtml(l.contato_interesses)}</div>` : ""}
           <div class="lc-links">
-            ${l.contato_linkedin ? `<a href="${escapeHtml(l.contato_linkedin)}" target="_blank" class="lc-link lc-linkedin">LinkedIn</a>` : ""}
+            ${l.contato_linkedin && l.contato_linkedin !== "não encontrado" ? `<a href="${escapeHtml(l.contato_linkedin)}" target="_blank" class="lc-link lc-linkedin">LinkedIn</a>` : ""}
             ${l.contato_email ? `<a href="mailto:${escapeHtml(l.contato_email)}" class="lc-link lc-email">${escapeHtml(l.contato_email)}</a>` : ""}
             ${l.contato_instagram ? `<a href="https://instagram.com/${escapeHtml(l.contato_instagram.replace('@', ''))}" target="_blank" class="lc-link lc-insta">${escapeHtml(l.contato_instagram)}</a>` : ""}
-          </div>` : ""}
+          </div>` : `<div class="lc-detail" style="color:var(--gray-400);">Decisor não identificado com certeza</div>`}
+
           <div class="lc-outreach">
             <div class="lc-outreach-title">Ideias de abordagem:</div>
             ${l.outreach_linkedin ? `<div class="lc-msg"><label>LinkedIn</label><pre>${escapeHtml(l.outreach_linkedin)}</pre><button onclick="copyMsg(this)">Copiar</button></div>` : ""}
             ${l.outreach_email ? `<div class="lc-msg"><label>Email</label><pre>${escapeHtml(l.outreach_email)}</pre><button onclick="copyMsg(this)">Copiar</button></div>` : ""}
             ${l.outreach_instagram ? `<div class="lc-msg"><label>Instagram</label><pre>${escapeHtml(l.outreach_instagram)}</pre><button onclick="copyMsg(this)">Copiar</button></div>` : ""}
           </div>
+
+          ${l.fontes ? `<div class="lc-fontes"><strong>Fontes:</strong> ${escapeHtml(l.fontes)}</div>` : ""}
         </div>
       </div>`;
     }).join("");
