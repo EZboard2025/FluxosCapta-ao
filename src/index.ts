@@ -4,6 +4,7 @@ import path from "path";
 import multer from "multer";
 import { supabase } from "./supabase.js";
 import { icpRouter } from "./routes/icpRoutes.js";
+import { casesRouter } from "./routes/casesRoutes.js";
 
 const app = express();
 const PORT = 4000;
@@ -95,6 +96,7 @@ app.delete("/api/arquivos/:id", async (req, res) => {
 
 // ========== ICP ==========
 app.use("/api/icp", icpRouter);
+app.use("/api/cases", casesRouter);
 
 app.get("/", (_req, res) => {
   res.sendFile(path.join(__dirname, "../public/index.html"));
