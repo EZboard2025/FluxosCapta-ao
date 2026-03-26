@@ -26,6 +26,14 @@
           <line x1="21" y1="21" x2="16.65" y2="16.65"/>
         </svg>
       </a>
+      <a href="#" class="nav-item" data-page="leads" title="Leads">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+          <circle cx="9" cy="7" r="4"/>
+          <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
+          <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+        </svg>
+      </a>
       <a href="#" class="nav-item" data-page="cases" title="Cases de Sucesso">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
@@ -304,7 +312,7 @@
 
               <div class="wizard-actions" style="margin-top:16px;">
                 <button class="btn-secondary" id="btn-voltar-step1">Voltar</button>
-                <button class="btn-primary" id="btn-aprovar-keywords">Aprovar e Pesquisar</button>
+                <button class="btn-primary" id="btn-aprovar-keywords" disabled>Aprovar e Pesquisar</button>
               </div>
             </div>
           </div>
@@ -411,6 +419,32 @@
             </div>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- PAGE: Leads (Kanban) -->
+    <div class="content page" id="page-leads" style="display: none;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+        <div style="display:flex;gap:8px;align-items:center;">
+          <input type="text" id="kanban-search" placeholder="Buscar lead..." style="padding:8px 12px;border:1px solid #e0e0e0;border-radius:8px;font-size:13px;width:200px;">
+          <select id="kanban-filter-pesquisa" style="padding:8px 12px;border:1px solid #e0e0e0;border-radius:8px;font-size:13px;">
+            <option value="">Todas as pesquisas</option>
+          </select>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <div style="display:flex;align-items:center;gap:4px;background:#f0f0f0;border-radius:8px;padding:4px;">
+            <button onclick="kanbanZoom(-10)" style="background:none;border:none;cursor:pointer;font-size:16px;padding:4px 8px;border-radius:4px;color:#555;" title="Diminuir">&minus;</button>
+            <span id="kanban-zoom-label" style="font-size:12px;font-weight:600;color:#555;min-width:40px;text-align:center;">100%</span>
+            <button onclick="kanbanZoom(10)" style="background:none;border:none;cursor:pointer;font-size:16px;padding:4px 8px;border-radius:4px;color:#555;" title="Aumentar">+</button>
+            <button onclick="kanbanZoomReset()" style="background:none;border:none;cursor:pointer;font-size:11px;padding:4px 6px;border-radius:4px;color:#888;" title="Resetar">Reset</button>
+          </div>
+          <button class="btn-primary" style="font-size:13px;padding:8px 16px;" onclick="addKanbanColumn()">+ Nova Coluna</button>
+        </div>
+      </div>
+      <div style="position:relative;">
+        <button id="kanban-scroll-left" onclick="document.getElementById('kanban-board').scrollBy({left:-320,behavior:'smooth'})" style="position:absolute;left:0;top:50%;transform:translateY(-50%);z-index:10;background:white;border:1px solid #e0e0e0;border-radius:50%;width:36px;height:36px;cursor:pointer;font-size:18px;box-shadow:0 2px 8px rgba(0,0,0,0.15);display:none;">&lsaquo;</button>
+        <div id="kanban-board" style="display:flex;gap:16px;overflow-x:auto;padding:0 4px 16px;min-height:calc(100vh - 200px);align-items:stretch;scroll-behavior:smooth;scrollbar-width:thin;"></div>
+        <button id="kanban-scroll-right" onclick="document.getElementById('kanban-board').scrollBy({left:320,behavior:'smooth'})" style="position:absolute;right:0;top:50%;transform:translateY(-50%);z-index:10;background:white;border:1px solid #e0e0e0;border-radius:50%;width:36px;height:36px;cursor:pointer;font-size:18px;box-shadow:0 2px 8px rgba(0,0,0,0.15);display:none;">&rsaquo;</button>
       </div>
     </div>
 

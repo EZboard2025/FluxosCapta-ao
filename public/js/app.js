@@ -1,8 +1,9 @@
 document.addEventListener("DOMContentLoaded", () => {
   // ========== NAVIGATION ==========
   const pages = {
-    home: { title: "Olá, Arthur", subtitle: "Leads Captados" },
+    home: { title: "Olá, Arthur", subtitle: "Plataforma de Captação" },
     "pesquisa-icp": { title: "Pesquisa de ICPs", subtitle: "Defina e pesquise seus perfis de cliente ideal" },
+    leads: { title: "Leads", subtitle: "Todos os leads captados" },
     cases: { title: "Cases de Sucesso", subtitle: "Registre clientes e parcerias que deram certo" },
     config: { title: "Configurações", subtitle: "Base de conhecimento da sua startup" },
   };
@@ -26,6 +27,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (pageId === "pesquisa-icp") loadPesquisas();
     if (pageId === "home") loadHomeLeads();
     if (pageId === "cases") loadCases();
+    if (pageId === "leads") loadAllLeads();
   }
 
   document.querySelectorAll("[data-page]").forEach((el) => {
@@ -64,6 +66,17 @@ document.addEventListener("DOMContentLoaded", () => {
   function escapeHtml(str) {
     if (!str) return "";
     return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  function isUrl(str) {
+    if (!str) return false;
+    return str.startsWith("http://") || str.startsWith("https://") || str.startsWith("www.");
+  }
+
+  function safeUrl(str) {
+    if (!str) return "";
+    if (str.startsWith("www.")) return "https://" + str;
+    return str;
   }
 
   // ========== CONFIG: LINKS ==========
@@ -496,9 +509,11 @@ document.addEventListener("DOMContentLoaded", () => {
       document.getElementById("keywords-grid").innerHTML = '<div style="text-align:center;padding:40px;color:var(--gray-400);">Gerando palavras-chave...</div>';
       document.getElementById("criterios-list").innerHTML = "";
 
+      const nomePesquisa = prompt("Dê um nome para esta pesquisa:", `${perfil.nome || "Pesquisa"} — ${perfil.localizacao || ""}`);
+      if (!nomePesquisa) return;
       const pesquisaRes = await fetch("/api/icp/pesquisas", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ perfil_id: currentPerfilId, localizacao: perfil.localizacao }),
+        body: JSON.stringify({ perfil_id: currentPerfilId, localizacao: perfil.localizacao, nome: nomePesquisa }),
       });
       const pesquisa = await pesquisaRes.json();
       currentPesquisaId = pesquisa.id;
@@ -536,13 +551,18 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     container.innerHTML = pesquisas.map((p) => `
-      <div class="pesquisa-card" onclick="viewPesquisa('${p.id}', '${p.status}')">
-        <div class="pesquisa-status ${p.status}"></div>
-        <div class="pesquisa-info">
-          <h4>${escapeHtml(p.localizacao || "Sem localização")}</h4>
-          <p>${formatDate(p.created_at)}</p>
+      <div class="pesquisa-card" style="display:flex;align-items:center;">
+        <div style="flex:1;cursor:pointer;" onclick="viewPesquisa('${p.id}', '${p.status}')">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <div class="pesquisa-status ${p.status}"></div>
+            <div class="pesquisa-info">
+              <h4>${escapeHtml(p.nome || p.localizacao || "Sem nome")}</h4>
+              <p>${escapeHtml(p.localizacao || "")} — ${formatDate(p.created_at)}</p>
+            </div>
+          </div>
         </div>
-        <span class="pesquisa-badge ${p.status}">${statusLabels[p.status] || p.status}</span>
+        <span class="pesquisa-badge ${p.status}" style="margin-right:8px;">${statusLabels[p.status] || p.status}</span>
+        <button onclick="event.stopPropagation();deletePesquisa('${p.id}','${perfilId}')" style="background:none;border:none;cursor:pointer;color:#ef4444;font-size:16px;padding:4px 8px;" title="Apagar pesquisa">&times;</button>
       </div>`).join("");
 
     // Scroll to it
@@ -552,6 +572,13 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btn-voltar-perfis")?.addEventListener("click", () => {
     document.getElementById("perfil-pesquisas-card").style.display = "none";
   });
+
+  window.deletePesquisa = async (pesquisaId, perfilId) => {
+    if (!confirm("Apagar esta pesquisa e todos os leads dela?")) return;
+    await fetch(`/api/icp/pesquisas/${pesquisaId}`, { method: "DELETE" });
+    loadPesquisas();
+    if (perfilId) loadPerfilPesquisas(perfilId, "");
+  };
 
   window.viewPesquisa = async (id, status) => {
     if (status === "concluida") {
@@ -595,6 +622,7 @@ document.addEventListener("DOMContentLoaded", () => {
     chatMessages = []; icpFields = {}; chatBusy = false;
     chatContainer.innerHTML = "";
     document.getElementById("btn-confirmar-icp").style.display = "none";
+    document.getElementById("btn-aprovar-keywords").disabled = true;
     resetPreview();
     goToStep(1);
     loadSavedProfiles().then(() => startChat());
@@ -650,8 +678,18 @@ document.addEventListener("DOMContentLoaded", () => {
     chatInput.focus();
   });
 
+  let pesquisaEmAndamento = false;
+
   function closeWizard() {
+    if (pesquisaEmAndamento) {
+      if (!confirm("Tem uma pesquisa em andamento! Se fechar, ela será cancelada. Fechar mesmo assim?")) return;
+    }
+    // Se tem pesquisa não concluída, apagar
+    if (currentPesquisaId && currentStep < 5) {
+      fetch(`/api/icp/pesquisas/${currentPesquisaId}`, { method: "DELETE" }).catch(() => {});
+    }
     overlay.style.display = "none";
+    pesquisaEmAndamento = false;
     if (pollingInterval) { clearInterval(pollingInterval); pollingInterval = null; }
     loadPesquisas(); loadHomeLeads();
   }
@@ -671,6 +709,10 @@ document.addEventListener("DOMContentLoaded", () => {
     document.querySelectorAll(".step-line").forEach((line, i) => {
       line.classList.toggle("completed", i < step - 1);
     });
+    // Bloquear botão de aprovar ao entrar no step 2
+    if (step === 2) {
+      document.getElementById("btn-aprovar-keywords").disabled = true;
+    }
   }
 
   // Buttons
@@ -758,11 +800,13 @@ document.addEventListener("DOMContentLoaded", () => {
       icpFields.localizacao = text;
       const el = document.querySelector('.icp-value[data-field="localizacao"]');
       if (el) { el.textContent = text; el.classList.add("filled"); }
+      const nomePesquisa = prompt("Dê um nome para esta pesquisa:", `${icpFields.nome || "Pesquisa"} — ${text}`);
+      if (!nomePesquisa) return;
       addBubble("Perfeito! Gerando palavras-chave...", "ai");
 
       const pesquisaRes = await fetch("/api/icp/pesquisas", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ perfil_id: currentPerfilId, localizacao: text }),
+        body: JSON.stringify({ perfil_id: currentPerfilId, localizacao: text, nome: nomePesquisa }),
       });
       const pesquisa = await pesquisaRes.json();
       currentPesquisaId = pesquisa.id;
@@ -849,10 +893,12 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     // Create pesquisa
+    const nomePesquisa3 = prompt("Dê um nome para esta pesquisa:", `${campos.nome || "Pesquisa"} — ${campos.localizacao || ""}`);
+    if (!nomePesquisa3) return;
     const pesquisaRes = await fetch("/api/icp/pesquisas", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ perfil_id: currentPerfilId, localizacao: campos.localizacao }),
+      body: JSON.stringify({ perfil_id: currentPerfilId, localizacao: campos.localizacao, nome: nomePesquisa3 }),
     });
     const pesquisa = await pesquisaRes.json();
     currentPesquisaId = pesquisa.id;
@@ -914,6 +960,10 @@ document.addEventListener("DOMContentLoaded", () => {
         <button class="chip-remove" onclick="removeCriterio(${i})">x</button>
       </div>
     `).join("");
+
+    // Habilitar botão de aprovar
+    const btnAprovar = document.getElementById("btn-aprovar-keywords");
+    if (btnAprovar) btnAprovar.disabled = false;
   }
 
   window.removeKeyword = (setKey, index) => {
@@ -1002,6 +1052,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function startPolling(pesquisaId) {
     if (pollingInterval) clearInterval(pollingInterval);
+    pesquisaEmAndamento = true;
     resetStep3UI();
     updateLoadingUI("pesquisando");
     pollingInterval = setInterval(async () => {
@@ -1011,9 +1062,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
         if (data.status === "concluida") {
           clearInterval(pollingInterval); pollingInterval = null;
+          pesquisaEmAndamento = false;
           goToStep(5); loadWizardResults(pesquisaId);
         } else if (data.status === "debate_concluido") {
           clearInterval(pollingInterval); pollingInterval = null;
+          pesquisaEmAndamento = false;
           goToStep(4); renderDebateResults(data.debate_resultado);
         } else if (data.status === "buscas_concluidas" || data.status === "busca_parcial") {
           updateLoadingUI(data.status);
@@ -1022,6 +1075,7 @@ document.addEventListener("DOMContentLoaded", () => {
           await fetch(`/api/icp/pesquisas/${pesquisaId}/debater`, { method: "POST" });
         } else if (data.status === "erro") {
           clearInterval(pollingInterval); pollingInterval = null;
+          pesquisaEmAndamento = false;
           document.getElementById("loading-title").textContent = "Erro na pesquisa";
           document.getElementById("loading-desc").textContent = data.erro || "Ocorreu um erro. Tente novamente.";
           document.getElementById("loading-status").innerHTML = "";
@@ -1611,8 +1665,10 @@ document.addEventListener("DOMContentLoaded", () => {
   // Listar cases
   async function loadCases() {
     try {
-      const res = await fetch("/api/cases");
+      const [res, perfisRes] = await Promise.all([fetch("/api/cases"), fetch("/api/icp/perfis")]);
       const cases = await res.json();
+      const perfisExistentes = await perfisRes.json();
+      const perfisNomes = new Set(perfisExistentes.map(p => p.nome));
       const container = document.getElementById("cases-list");
       const emptyState = document.getElementById("cases-empty");
       const btnNovo = document.getElementById("btn-novo-case");
@@ -1683,10 +1739,10 @@ document.addEventListener("DOMContentLoaded", () => {
               ${icp.canal_aquisicao ? `<div class="lc-detail"><strong>Canal:</strong> ${escapeHtml(icp.canal_aquisicao)}</div>` : ""}
               ${icp.motivo_sucesso ? `<div class="lc-justificativa"><strong>Motivo do sucesso:</strong> ${escapeHtml(icp.motivo_sucesso)}</div>` : ""}
             `}
-            <button class="btn-primary btn-sm-action" style="margin-top:10px;" onclick="createIcpFromCase('${c.id}')">
+            ${!perfisNomes.has("Semelhantes a " + c.empresa_nome) && !perfisNomes.has("ICP de " + c.empresa_nome) ? `<button class="btn-primary btn-sm-action" style="margin-top:10px;" onclick="createIcpFromCase('${c.id}')">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
               Criar Perfil ICP a partir deste case
-            </button>` : ""}
+            </button>` : `<span style="font-size:12px;color:var(--green-primary);margin-top:10px;display:inline-block;">Perfil ICP já criado</span>`}` : ""}
 
             <div style="margin-top:12px;display:flex;gap:8px;align-items:center;">
               <button class="btn-primary" style="font-size:12px;padding:8px 16px;" onclick="searchSimilarICPs('${c.id}')">Procurar ICPs semelhantes</button>
@@ -1710,6 +1766,45 @@ document.addEventListener("DOMContentLoaded", () => {
     loadCases();
   };
 
+  window.createIcpFromCase = async (caseId) => {
+    const res = await fetch(`/api/cases/${caseId}`);
+    const caseData = await res.json();
+    const icp = caseData.icp_extraido || {};
+    const nome = icp.nome || `Semelhantes a ${caseData.empresa_nome || "case"}`;
+
+    // Verificar se já existe
+    const existingRes = await fetch("/api/icp/perfis");
+    const existingPerfis = await existingRes.json();
+    if (existingPerfis.find(p => p.nome === nome)) {
+      alert("Perfil ICP já existe para este case!");
+      loadCases();
+      return;
+    }
+
+    const body = {
+      nome,
+      industria: icp.industria || caseData.empresa_setor || "",
+      porte_empresa: icp.porte_empresa || caseData.empresa_porte || "",
+      cargo_alvo: icp.cargo_alvo || icp.cargo_decisor || caseData.contato_cargo || "",
+      objetivo: icp.objetivo || "",
+      outros_criterios: icp.outros_criterios || "",
+      localizacao: icp.localizacao || caseData.empresa_localizacao || "",
+    };
+
+    const createRes = await fetch("/api/icp/perfis", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+    if (createRes.ok) {
+      alert("Perfil ICP criado! Vá em Pesquisa de ICPs para iniciar uma pesquisa.");
+      loadCases();
+    } else {
+      alert("Erro ao criar perfil ICP.");
+    }
+  };
+
   window.searchSimilarICPs = async (caseId) => {
     const res = await fetch(`/api/cases/${caseId}`);
     const caseData = await res.json();
@@ -1725,15 +1820,20 @@ document.addEventListener("DOMContentLoaded", () => {
       localizacao: icp.localizacao || caseData.empresa_localizacao || "",
     };
 
-    // Criar perfil ICP
-    const createRes = await fetch("/api/icp/perfis", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
+    // Verificar se já existe um perfil com esse nome
+    const existingRes = await fetch("/api/icp/perfis");
+    const existingPerfis = await existingRes.json();
+    let perfil = existingPerfis.find(p => p.nome === body.nome);
 
-    if (!createRes.ok) { alert("Erro ao criar perfil ICP."); return; }
-    const perfil = await createRes.json();
+    if (!perfil) {
+      const createRes = await fetch("/api/icp/perfis", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!createRes.ok) { alert("Erro ao criar perfil ICP."); return; }
+      perfil = await createRes.json();
+    }
 
     // Navegar pra pesquisa de ICP e abrir wizard com o perfil carregado
     navigateTo("pesquisa-icp");
@@ -1764,10 +1864,24 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     }
 
-    // Se tem localização, pode iniciar direto
+    // Se tem localização, pular direto pro Step 2 (keywords)
     if (body.localizacao) {
-      addBubble(`Perfil baseado no case "${caseData.empresa_nome}" carregado com localização: ${body.localizacao}. Quer iniciar a pesquisa?`, "ai");
-      document.getElementById("btn-confirmar-icp").style.display = "flex";
+      const nomePesquisa = `${body.nome} — ${body.localizacao}`;
+      const pesquisaRes = await fetch("/api/icp/pesquisas", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ perfil_id: currentPerfilId, localizacao: body.localizacao, nome: nomePesquisa }),
+      });
+      const pesquisa = await pesquisaRes.json();
+      currentPesquisaId = pesquisa.id;
+      goToStep(2);
+      document.getElementById("keywords-grid").innerHTML = '<div style="text-align:center;padding:40px;color:var(--gray-400);">Gerando palavras-chave...</div>';
+      try {
+        const kwRes = await fetch(`/api/icp/pesquisas/${currentPesquisaId}/gerar-keywords`, { method: "POST" });
+        const kwData = await kwRes.json();
+        renderKeywordsUI(kwData.keyword_sets, kwData.criterios_icp);
+      } catch (err) {
+        document.getElementById("keywords-grid").innerHTML = '<div style="color:red;padding:20px;">Erro ao gerar keywords. Tente novamente.</div>';
+      }
     } else {
       addBubble(`Perfil baseado no case "${caseData.empresa_nome}" carregado! Onde devo pesquisar?`, "ai");
       icpFields._waitingLocation = true;
@@ -1775,4 +1889,414 @@ document.addEventListener("DOMContentLoaded", () => {
 
     await loadSavedProfiles();
   };
+
+  // ========== KANBAN ==========
+  let kanbanColunas = [];
+  let kanbanLeads = [];
+  let draggedLeadId = null;
+
+  let pesquisasMap = {};
+  async function loadAllLeads() {
+    try {
+      const [colRes, leadsRes, pesquisasRes] = await Promise.all([
+        fetch("/api/icp/kanban/colunas"),
+        fetch("/api/icp/leads"),
+        fetch("/api/icp/pesquisas"),
+      ]);
+      kanbanColunas = await colRes.json();
+      kanbanLeads = await leadsRes.json();
+      const pesquisas = await pesquisasRes.json();
+      pesquisasMap = {};
+      pesquisas.forEach(p => { pesquisasMap[p.id] = p.nome || p.perfil_nome || p.localizacao || "Pesquisa"; });
+      // Populate filter dropdown
+      const filterEl = document.getElementById("kanban-filter-pesquisa");
+      if (filterEl) {
+        const current = filterEl.value;
+        filterEl.innerHTML = '<option value="">Todas as pesquisas</option>';
+        pesquisas.forEach(p => {
+          const opt = document.createElement("option");
+          opt.value = p.id;
+          opt.textContent = pesquisasMap[p.id];
+          filterEl.appendChild(opt);
+        });
+        filterEl.value = current;
+      }
+      renderKanban();
+    } catch { /* silently fail */ }
+  }
+
+  function renderKanban() {
+    const board = document.getElementById("kanban-board");
+    if (!board) return;
+    const search = (document.getElementById("kanban-search")?.value || "").toLowerCase();
+    const filterPesquisa = document.getElementById("kanban-filter-pesquisa")?.value || "";
+
+    board.innerHTML = kanbanColunas.map(col => {
+      const colLeads = kanbanLeads
+        .filter(l => {
+          if (l.kanban_coluna_id !== col.id) return false;
+          if (filterPesquisa && l.pesquisa_id !== filterPesquisa) return false;
+          if (search) {
+            const hay = `${l.empresa_nome} ${l.contato_nome} ${l.contato_cargo}`.toLowerCase();
+            if (!hay.includes(search)) return false;
+          }
+          return true;
+        })
+        .sort((a, b) => (a.kanban_posicao || 0) - (b.kanban_posicao || 0));
+
+      return `<div class="kanban-column" data-col-id="${col.id}"
+        ondragover="kanbanAllDragOver(event,'${col.id}')" ondragleave="kanbanAllDragLeave(event)" ondrop="kanbanAllDrop(event,'${col.id}')">
+        <div class="kanban-column-header" draggable="true" style="background:${col.cor}20;border-left:3px solid ${col.cor};cursor:grab;"
+          ondragstart="kanbanColDragStart(event,'${col.id}')" ondragend="kanbanColDragEnd(event)">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <h3 style="color:${col.cor};">${escapeHtml(col.nome)}</h3>
+            <span class="kanban-column-count" style="color:${col.cor};">${colLeads.length}</span>
+          </div>
+          <div class="kanban-column-actions">
+            <button onclick="event.stopPropagation();editKanbanColumn('${col.id}','${escapeHtml(col.nome)}','${col.cor}')" title="Editar">&#9998;</button>
+            <button onclick="event.stopPropagation();deleteKanbanColumn('${col.id}')" title="Excluir">&times;</button>
+          </div>
+        </div>
+        <div class="kanban-column-body" data-col-id="${col.id}">
+          ${colLeads.map(l => renderKanbanCard(l)).join("")}
+        </div>
+      </div>`;
+    }).join("");
+  }
+
+  function renderKanbanCard(l) {
+    const s = l.score || 0;
+    const scoreColor = s >= 85 ? "#2DB744" : s >= 70 ? "#f59e0b" : "#ef4444";
+    return `<div class="kanban-card" draggable="true" data-lead-id="${l.id}"
+      style="border-left-color:${scoreColor};"
+      ondragstart="kanbanDragStart(event,'${l.id}')" ondragend="kanbanDragEnd(event)"
+      onclick="openLeadDetail('${l.id}')">
+      <div class="kanban-card-header">
+        <span class="kanban-card-empresa">${escapeHtml(l.empresa_nome || "—")}</span>
+        <span class="kanban-card-score" style="background:${scoreColor}15;color:${scoreColor};">${s}</span>
+      </div>
+      <div class="kanban-card-desc">${escapeHtml((l.empresa_descricao || "").substring(0, 80))}</div>
+      ${l.contato_nome && l.contato_nome !== "Não identificado" ? `<div class="kanban-card-contato">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+        ${escapeHtml(l.contato_nome)}${l.contato_cargo ? ` — ${escapeHtml(l.contato_cargo)}` : ""}
+      </div>` : ""}
+      <div class="kanban-card-tags">
+        ${pesquisasMap[l.pesquisa_id] ? `<span class="kanban-card-tag" style="background:#e0f2fe;color:#0284c7;font-weight:600;">${escapeHtml(pesquisasMap[l.pesquisa_id]).substring(0, 30)}</span>` : ""}
+        ${l.empresa_localizacao ? `<span class="kanban-card-tag">${escapeHtml(l.empresa_localizacao)}</span>` : ""}
+        ${l.empresa_porte ? `<span class="kanban-card-tag">${escapeHtml(l.empresa_porte)}</span>` : ""}
+      </div>
+      <div class="kanban-card-links">
+        ${isUrl(l.contato_linkedin) ? `<a href="${safeUrl(l.contato_linkedin)}" target="_blank" onclick="event.stopPropagation()" style="background:#0077b515;color:#0077b5;">in</a>` : ""}
+        ${l.contato_email && l.contato_email.includes("@") ? `<a href="mailto:${l.contato_email}" onclick="event.stopPropagation()" style="background:#f59e0b15;color:#f59e0b;">@</a>` : ""}
+        ${isUrl(l.empresa_website) ? `<a href="${safeUrl(l.empresa_website)}" target="_blank" onclick="event.stopPropagation()" style="background:#3b82f615;color:#3b82f6;">www</a>` : ""}
+      </div>
+      ${l.estrategias_acesso && l.estrategias_acesso.length > 0 ? `<div style="margin-top:6px;padding:4px 8px;background:#fffbeb;border-radius:4px;font-size:10px;color:#b45309;border-left:2px solid #f59e0b;">
+        Sem decisor — ${l.estrategias_acesso.length} estratégias de acesso
+      </div>` : ""}
+      ${l.motivo_nao_qualificado ? `<div style="margin-top:6px;padding:6px 8px;background:#fef2f2;border-radius:4px;font-size:10px;color:#dc2626;border-left:2px solid #ef4444;">
+        <strong>Motivo:</strong> ${escapeHtml(l.motivo_nao_qualificado)}
+      </div>` : ""}
+    </div>`;
+  }
+
+  // Lead detail modal
+  window.openLeadDetail = (leadId) => {
+    if (draggedLeadId) return; // don't open during drag
+    const l = kanbanLeads.find(x => x.id === leadId);
+    if (!l) return;
+    const s = l.score || 0;
+    const scoreColor = s >= 85 ? "#2DB744" : s >= 70 ? "#f59e0b" : "#ef4444";
+    const colNome = kanbanColunas.find(c => c.id === l.kanban_coluna_id)?.nome || "—";
+
+    const modal = document.createElement("div");
+    modal.id = "lead-detail-modal";
+    modal.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,0.5);z-index:1000;display:flex;align-items:center;justify-content:center;";
+    modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+
+    modal.innerHTML = `<div style="background:white;border-radius:12px;max-width:700px;width:95%;max-height:90vh;overflow-y:auto;padding:28px;position:relative;">
+      <button onclick="document.getElementById('lead-detail-modal').remove()" style="position:absolute;top:12px;right:16px;background:none;border:none;font-size:22px;cursor:pointer;color:#999;">&times;</button>
+
+      <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px;">
+        <span style="background:${scoreColor}15;color:${scoreColor};font-weight:700;padding:6px 12px;border-radius:8px;font-size:18px;">${s}</span>
+        <div>
+          <h2 style="margin:0;font-size:20px;">${escapeHtml(l.empresa_nome || "—")}</h2>
+          <span style="font-size:12px;color:#888;">Coluna: <strong>${escapeHtml(colNome)}</strong></span>
+          ${pesquisasMap[l.pesquisa_id] ? `<span style="font-size:12px;color:#0284c7;margin-left:8px;">Pesquisa: <strong>${escapeHtml(pesquisasMap[l.pesquisa_id])}</strong></span>` : ""}
+        </div>
+      </div>
+
+      <p style="color:#555;font-size:13px;margin-bottom:16px;">${escapeHtml(l.empresa_descricao || "")}</p>
+
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px;">
+        ${l.empresa_localizacao ? `<span style="padding:4px 10px;background:#f0f0f0;border-radius:6px;font-size:12px;">${escapeHtml(l.empresa_localizacao)}</span>` : ""}
+        ${l.empresa_porte ? `<span style="padding:4px 10px;background:#f0f0f0;border-radius:6px;font-size:12px;">${escapeHtml(l.empresa_porte)}</span>` : ""}
+        ${isUrl(l.empresa_website) ? `<a href="${safeUrl(l.empresa_website)}" target="_blank" style="padding:4px 10px;background:#e8f5e9;border-radius:6px;font-size:12px;color:var(--green-primary);text-decoration:none;">${l.empresa_website}</a>` : ""}
+      </div>
+
+      ${l.justificativa ? `<div style="padding:12px;background:#e8f5e9;border-radius:8px;margin-bottom:16px;border-left:3px solid var(--green-primary);">
+        <strong style="font-size:12px;color:var(--green-primary);">POR QUE É BOM ICP</strong>
+        <p style="font-size:13px;margin:4px 0 0;color:#333;">${escapeHtml(l.justificativa)}</p>
+      </div>` : ""}
+
+      ${l.contato_nome && l.contato_nome !== "Não identificado" ? `
+      <div style="border-top:1px solid #eee;padding-top:16px;margin-bottom:16px;">
+        <h3 style="font-size:14px;margin:0 0 8px;color:#888;">CONTATO / DECISOR</h3>
+        <p style="font-size:15px;font-weight:600;margin:0;">${escapeHtml(l.contato_nome)}</p>
+        ${l.contato_cargo ? `<p style="font-size:13px;color:#666;margin:2px 0;">${escapeHtml(l.contato_cargo)}</p>` : ""}
+        <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">
+          ${isUrl(l.contato_linkedin) ? `<a href="${safeUrl(l.contato_linkedin)}" target="_blank" style="padding:6px 12px;background:#0077b510;color:#0077b5;border-radius:6px;font-size:12px;text-decoration:none;font-weight:600;">LinkedIn</a>` : ""}
+          ${l.contato_email ? `<a href="mailto:${l.contato_email}" style="padding:6px 12px;background:#f59e0b10;color:#f59e0b;border-radius:6px;font-size:12px;text-decoration:none;font-weight:600;">${escapeHtml(l.contato_email)}</a>` : ""}
+          ${l.contato_instagram ? `<a href="https://instagram.com/${(l.contato_instagram||'').replace('@','')}" target="_blank" style="padding:6px 12px;background:#e1306c10;color:#e1306c;border-radius:6px;font-size:12px;text-decoration:none;font-weight:600;">Instagram</a>` : ""}
+        </div>
+      </div>` : ""}
+
+      ${l.outreach_linkedin || l.outreach_email || l.outreach_instagram ? `
+      <div style="border-top:1px solid #eee;padding-top:16px;">
+        <h3 style="font-size:14px;margin:0 0 12px;color:#888;">IDEIAS DE ABORDAGEM</h3>
+        ${l.outreach_linkedin ? `<div style="margin-bottom:12px;">
+          <strong style="font-size:12px;color:#0077b5;">LinkedIn</strong>
+          <div style="padding:10px;background:#f8f9fa;border-radius:6px;font-size:13px;margin-top:4px;">${escapeHtml(l.outreach_linkedin)}</div>
+          <button onclick="navigator.clipboard.writeText(${JSON.stringify(l.outreach_linkedin).replace(/'/g,"\\'")})" style="margin-top:4px;background:none;border:none;color:var(--green-primary);cursor:pointer;font-size:11px;font-weight:600;">Copiar</button>
+        </div>` : ""}
+        ${l.outreach_email ? `<div style="margin-bottom:12px;">
+          <strong style="font-size:12px;color:#f59e0b;">Email</strong>
+          <div style="padding:10px;background:#f8f9fa;border-radius:6px;font-size:13px;margin-top:4px;white-space:pre-wrap;">${escapeHtml(l.outreach_email)}</div>
+          <button onclick="navigator.clipboard.writeText(${JSON.stringify(l.outreach_email).replace(/'/g,"\\'")})" style="margin-top:4px;background:none;border:none;color:var(--green-primary);cursor:pointer;font-size:11px;font-weight:600;">Copiar</button>
+        </div>` : ""}
+        ${l.outreach_instagram ? `<div style="margin-bottom:12px;">
+          <strong style="font-size:12px;color:#e1306c;">Instagram</strong>
+          <div style="padding:10px;background:#f8f9fa;border-radius:6px;font-size:13px;margin-top:4px;">${escapeHtml(l.outreach_instagram)}</div>
+          <button onclick="navigator.clipboard.writeText(${JSON.stringify(l.outreach_instagram).replace(/'/g,"\\'")})" style="margin-top:4px;background:none;border:none;color:var(--green-primary);cursor:pointer;font-size:11px;font-weight:600;">Copiar</button>
+        </div>` : ""}
+      </div>` : ""}
+
+      ${l.estrategias_acesso && l.estrategias_acesso.length > 0 ? `
+      <div style="border-top:1px solid #eee;padding-top:16px;">
+        <h3 style="font-size:14px;margin:0 0 12px;color:#f59e0b;">COMO CHEGAR NO DECISOR (3 estratégias)</h3>
+        ${l.estrategias_acesso.map((s, i) => `
+          <div style="margin-bottom:12px;padding:12px;background:#fffbeb;border-radius:8px;border-left:3px solid #f59e0b;">
+            <div style="font-size:12px;font-weight:700;color:#b45309;margin-bottom:4px;">Estratégia ${i+1}: ${escapeHtml(s.canal || "")}</div>
+            <div style="font-size:13px;color:#555;margin-bottom:6px;"><strong>Ação:</strong> ${escapeHtml(s.acao || "")}</div>
+            <div style="font-size:13px;padding:8px;background:white;border-radius:4px;color:#333;">${escapeHtml(s.script || "")}</div>
+            <button onclick="navigator.clipboard.writeText(${JSON.stringify(s.script || '').replace(/'/g,"\\'")})" style="margin-top:4px;background:none;border:none;color:var(--green-primary);cursor:pointer;font-size:11px;font-weight:600;">Copiar script</button>
+          </div>
+        `).join("")}
+      </div>` : ""}
+
+      ${l.motivo_nao_qualificado ? `<div style="border-top:1px solid #eee;padding-top:16px;">
+        <div style="padding:10px;background:#fef2f2;border-radius:6px;border-left:3px solid #ef4444;">
+          <strong style="font-size:12px;color:#dc2626;">MOTIVO NÃO QUALIFICADO</strong>
+          <p style="font-size:13px;margin:4px 0 0;color:#333;">${escapeHtml(l.motivo_nao_qualificado)}</p>
+        </div>
+      </div>` : ""}
+    </div>`;
+    document.body.appendChild(modal);
+  };
+
+  // Drag & Drop
+  // Column drag & drop
+  let draggedColId = null;
+
+  window.kanbanColDragStart = (e, colId) => {
+    draggedColId = colId;
+    draggedLeadId = null;
+    e.dataTransfer.effectAllowed = "move";
+    e.target.closest(".kanban-column").style.opacity = "0.5";
+  };
+  window.kanbanColDragEnd = (e) => {
+    draggedColId = null;
+    e.target.closest(".kanban-column").style.opacity = "1";
+    document.querySelectorAll(".kanban-column").forEach(c => c.style.borderRight = "");
+  };
+  window.kanbanColDragOver = (e, colId) => {
+    if (!draggedColId || draggedColId === colId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    document.querySelectorAll(".kanban-column").forEach(c => c.style.borderRight = "");
+    e.currentTarget.style.borderRight = "3px solid var(--green-primary)";
+  };
+  window.kanbanColDrop = async (e, targetColId) => {
+    if (!draggedColId || draggedColId === targetColId) { draggedColId = null; return; }
+    e.preventDefault();
+    e.stopPropagation();
+    document.querySelectorAll(".kanban-column").forEach(c => c.style.borderRight = "");
+
+    // Reorder locally
+    const fromIdx = kanbanColunas.findIndex(c => c.id === draggedColId);
+    const toIdx = kanbanColunas.findIndex(c => c.id === targetColId);
+    const [moved] = kanbanColunas.splice(fromIdx, 1);
+    kanbanColunas.splice(toIdx, 0, moved);
+    kanbanColunas.forEach((c, i) => c.posicao = i);
+    renderKanban();
+
+    // Persist
+    await fetch("/api/icp/kanban/reordenar", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ordem: kanbanColunas.map(c => c.id) }),
+    });
+    draggedColId = null;
+  };
+
+  // Unified drag handlers — whole column is drop zone for leads
+  window.kanbanAllDragOver = (e, colId) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    if (draggedLeadId) {
+      e.currentTarget.classList.add("kanban-col-drop-target");
+    }
+    if (draggedColId && draggedColId !== colId) {
+      e.currentTarget.style.borderRight = "3px solid var(--green-primary)";
+    }
+  };
+  window.kanbanAllDragLeave = (e) => {
+    e.currentTarget.classList.remove("kanban-col-drop-target");
+    e.currentTarget.style.borderRight = "";
+  };
+  window.kanbanAllDrop = async (e, colId) => {
+    e.preventDefault();
+    e.currentTarget.classList.remove("kanban-col-drop-target");
+    e.currentTarget.style.borderRight = "";
+
+    // Column reorder
+    if (draggedColId && draggedColId !== colId) {
+      const fromIdx = kanbanColunas.findIndex(c => c.id === draggedColId);
+      const toIdx = kanbanColunas.findIndex(c => c.id === colId);
+      const [moved] = kanbanColunas.splice(fromIdx, 1);
+      kanbanColunas.splice(toIdx, 0, moved);
+      kanbanColunas.forEach((c, i) => c.posicao = i);
+      renderKanban();
+      await fetch("/api/icp/kanban/reordenar", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ordem: kanbanColunas.map(c => c.id) }),
+      });
+      draggedColId = null;
+      return;
+    }
+
+    // Lead move
+    if (!draggedLeadId) return;
+    const col = kanbanColunas.find(c => c.id === colId);
+    let motivo = undefined;
+    if (col && col.nome.toLowerCase().includes("não qualificado")) {
+      motivo = prompt("Por que esse lead não é qualificado?");
+      if (motivo === null) { draggedLeadId = null; renderKanban(); return; }
+    }
+    const lead = kanbanLeads.find(l => l.id === draggedLeadId);
+    if (lead) {
+      lead.kanban_coluna_id = colId;
+      if (motivo !== undefined) lead.motivo_nao_qualificado = motivo;
+    }
+    renderKanban();
+    const body = { lead_id: draggedLeadId, coluna_id: colId };
+    if (motivo !== undefined) body.motivo_nao_qualificado = motivo;
+    await fetch("/api/icp/kanban/mover", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    draggedLeadId = null;
+  };
+
+  // Lead drag & drop
+  window.kanbanDragStart = (e, leadId) => {
+    draggedLeadId = leadId;
+    draggedColId = null;
+    e.target.classList.add("dragging");
+    e.dataTransfer.effectAllowed = "move";
+  };
+  window.kanbanDragEnd = (e) => {
+    e.target.classList.remove("dragging");
+    document.querySelectorAll(".kanban-col-drop-target").forEach(c => c.classList.remove("kanban-col-drop-target"));
+  };
+  // Column CRUD
+  window.addKanbanColumn = async () => {
+    const nome = prompt("Nome da nova coluna:");
+    if (!nome) return;
+    const cor = prompt("Cor (hex, ex: #3b82f6):", "#3b82f6") || "#3b82f6";
+    await fetch("/api/icp/kanban/colunas", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ nome, cor }),
+    });
+    loadAllLeads();
+  };
+
+  window.editKanbanColumn = async (id, currentNome, currentCor) => {
+    const nome = prompt("Nome da coluna:", currentNome);
+    if (!nome) return;
+    const cor = prompt("Cor (hex):", currentCor) || currentCor;
+    await fetch(`/api/icp/kanban/colunas/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ nome, cor }),
+    });
+    loadAllLeads();
+  };
+
+  window.deleteKanbanColumn = async (id) => {
+    if (!confirm("Excluir coluna? Os leads serão movidos para 'Novos'.")) return;
+    await fetch(`/api/icp/kanban/colunas/${id}`, { method: "DELETE" });
+    loadAllLeads();
+  };
+
+  document.getElementById("kanban-search")?.addEventListener("input", renderKanban);
+  document.getElementById("kanban-filter-pesquisa")?.addEventListener("change", renderKanban);
+
+  // Zoom — adjusts column sizes directly (no transform)
+  let kanbanZoomLevel = 100;
+  window.kanbanZoom = (delta) => {
+    kanbanZoomLevel = Math.max(50, Math.min(150, kanbanZoomLevel + delta));
+    applyKanbanZoom();
+  };
+  window.kanbanZoomReset = () => {
+    kanbanZoomLevel = 100;
+    applyKanbanZoom();
+  };
+  function applyKanbanZoom() {
+    const scale = kanbanZoomLevel / 100;
+    const colWidth = Math.round(280 * scale);
+    const gap = Math.round(16 * scale);
+    const fontSize = Math.round(13 * scale);
+    document.querySelectorAll(".kanban-column").forEach(col => {
+      col.style.minWidth = colWidth + "px";
+      col.style.maxWidth = (colWidth + 40) + "px";
+      col.style.fontSize = fontSize + "px";
+    });
+    document.querySelectorAll(".kanban-card").forEach(card => {
+      card.style.padding = `${Math.round(10 * scale)}px ${Math.round(12 * scale)}px`;
+    });
+    const board = document.getElementById("kanban-board");
+    if (board) board.style.gap = gap + "px";
+    document.getElementById("kanban-zoom-label").textContent = kanbanZoomLevel + "%";
+  }
+
+  // Scroll arrows visibility
+  function updateScrollArrows() {
+    const board = document.getElementById("kanban-board");
+    const left = document.getElementById("kanban-scroll-left");
+    const right = document.getElementById("kanban-scroll-right");
+    if (!board || !left || !right) return;
+    left.style.display = board.scrollLeft > 20 ? "block" : "none";
+    right.style.display = board.scrollLeft < (board.scrollWidth - board.clientWidth - 20) ? "block" : "none";
+  }
+  document.getElementById("kanban-board")?.addEventListener("scroll", updateScrollArrows);
+  // Also auto-scroll when dragging near edges
+  let autoScrollInterval = null;
+  document.getElementById("kanban-board")?.addEventListener("dragover", (e) => {
+    const board = document.getElementById("kanban-board");
+    const rect = board.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    clearInterval(autoScrollInterval);
+    if (x < 60) {
+      autoScrollInterval = setInterval(() => board.scrollLeft -= 8, 16);
+    } else if (x > rect.width - 60) {
+      autoScrollInterval = setInterval(() => board.scrollLeft += 8, 16);
+    }
+  });
+  document.addEventListener("dragend", () => clearInterval(autoScrollInterval));
+  // Initial check after render
+  const origRender = renderKanban;
+  renderKanban = function() { origRender(); setTimeout(() => { updateScrollArrows(); if (kanbanZoomLevel !== 100) applyKanbanZoom(); }, 50); };
 });

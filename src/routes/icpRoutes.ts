@@ -123,12 +123,21 @@ icpRouter.get("/pesquisas/:id", async (req, res) => {
 });
 
 icpRouter.post("/pesquisas", async (req, res) => {
-  const { perfil_id, localizacao } = req.body;
+  const { perfil_id, localizacao, nome } = req.body;
   const { data, error } = await supabase.from("pesquisas_icp")
-    .insert({ perfil_id, localizacao, status: "localizacao_definida" })
+    .insert({ perfil_id, localizacao, nome: nome || null, status: "localizacao_definida" })
     .select().single();
   if (error) return res.status(500).json({ error: error.message });
   res.json(data);
+});
+
+icpRouter.delete("/pesquisas/:id", async (req, res) => {
+  const id = req.params.id;
+  await supabase.from("leads").delete().eq("pesquisa_id", id);
+  await supabase.from("pesquisas_buscas").delete().eq("pesquisa_id", id);
+  const { error } = await supabase.from("pesquisas_icp").delete().eq("id", id);
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ ok: true });
 });
 
 icpRouter.get("/pesquisas/:id/status", async (req, res) => {
@@ -146,6 +155,58 @@ icpRouter.get("/leads", async (_req, res) => {
   const { data, error } = await supabase.from("leads").select("*").order("score", { ascending: false });
   if (error) return res.status(500).json({ error: error.message });
   res.json(data);
+});
+
+// ========== KANBAN ==========
+icpRouter.get("/kanban/colunas", async (_req, res) => {
+  const { data, error } = await supabase.from("kanban_colunas").select("*").order("posicao");
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data);
+});
+
+icpRouter.post("/kanban/colunas", async (req, res) => {
+  const { nome, cor } = req.body;
+  const { data: maxPos } = await supabase.from("kanban_colunas").select("posicao").order("posicao", { ascending: false }).limit(1);
+  const posicao = (maxPos?.[0]?.posicao ?? -1) + 1;
+  const { data, error } = await supabase.from("kanban_colunas").insert({ nome, cor: cor || "#e0e0e0", posicao }).select().single();
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data);
+});
+
+icpRouter.put("/kanban/colunas/:id", async (req, res) => {
+  const { nome, cor } = req.body;
+  const { data, error } = await supabase.from("kanban_colunas").update({ nome, cor }).eq("id", req.params.id).select().single();
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data);
+});
+
+icpRouter.delete("/kanban/colunas/:id", async (req, res) => {
+  // Move leads to first column before deleting
+  const { data: first } = await supabase.from("kanban_colunas").select("id").order("posicao").limit(1);
+  if (first?.[0] && first[0].id !== req.params.id) {
+    await supabase.from("leads").update({ kanban_coluna_id: first[0].id }).eq("kanban_coluna_id", req.params.id);
+  }
+  const { error } = await supabase.from("kanban_colunas").delete().eq("id", req.params.id);
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ ok: true });
+});
+
+icpRouter.put("/kanban/mover", async (req, res) => {
+  const { lead_id, coluna_id, posicao, motivo_nao_qualificado } = req.body;
+  const update: any = { kanban_coluna_id: coluna_id, kanban_posicao: posicao ?? 0 };
+  if (motivo_nao_qualificado !== undefined) update.motivo_nao_qualificado = motivo_nao_qualificado;
+  const { error } = await supabase.from("leads").update(update).eq("id", lead_id);
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ ok: true });
+});
+
+icpRouter.put("/kanban/reordenar", async (req, res) => {
+  const { ordem } = req.body; // array of column IDs in new order
+  const updates = (ordem as string[]).map((id, i) =>
+    supabase.from("kanban_colunas").update({ posicao: i }).eq("id", id)
+  );
+  await Promise.all(updates);
+  res.json({ ok: true });
 });
 
 icpRouter.get("/pesquisas/:id/leads", async (req, res) => {
@@ -416,7 +477,61 @@ icpRouter.get("/pesquisas/:id/buscas", async (req, res) => {
 
 // ========== FUNÇÕES DO PIPELINE ==========
 
-function normalizeName(name: string): string {
+// Extrair JSON de texto que pode conter markdown ou texto extra
+function cleanForJSON(text: string): string {
+  // Remove web search annotations like 【4:0†source】
+  let cleaned = text.replace(/【[^】]*】/g, "");
+  // Remove markdown code blocks
+  cleaned = cleaned.replace(/```json\s*/g, "").replace(/```\s*/g, "");
+  // Remove trailing commas before ] or }
+  cleaned = cleaned.replace(/,\s*([}\]])/g, "$1");
+  // Remove control characters except newlines and tabs
+  cleaned = cleaned.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "");
+  return cleaned.trim();
+}
+
+function extractJSON(text: string): any {
+  if (!text) return null;
+
+  const cleaned = cleanForJSON(text);
+
+  // Tentar parse direto
+  try { return JSON.parse(cleaned); } catch {}
+
+  // Encontrar o bloco JSON principal
+  const firstBrace = cleaned.indexOf("{");
+  const lastBrace = cleaned.lastIndexOf("}");
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    const candidate = cleaned.substring(firstBrace, lastBrace + 1);
+    try { return JSON.parse(candidate); } catch {}
+
+    // Tentar consertar JSON quebrado removendo campos problemáticos
+    try {
+      // Às vezes o JSON tem strings não fechadas — tentar extrair o array de empresas
+      const empresasMatch = candidate.match(/"empresas"\s*:\s*\[([\s\S]*)\]/);
+      if (empresasMatch) {
+        const arr = "[" + empresasMatch[1] + "]";
+        // Tentar parsear objetos individuais
+        const objects: any[] = [];
+        const objRegex = /\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}/g;
+        let m;
+        while ((m = objRegex.exec(arr)) !== null) {
+          try { objects.push(JSON.parse(m[0])); } catch {}
+        }
+        if (objects.length > 0) {
+          console.log(`extractJSON: recuperou ${objects.length} objetos parciais`);
+          return { empresas: objects };
+        }
+      }
+    } catch {}
+  }
+
+  console.error("extractJSON falhou completamente. Texto (500 chars):", text.substring(0, 500));
+  return null;
+}
+
+function normalizeName(name: string | undefined | null): string {
+  if (!name) return "";
   return name.toLowerCase().trim()
     .replace(/\s+(ltda|s\.a\.|sa|me|epp|eireli|s\/a)\.?$/i, "")
     .replace(/[^a-záàâãéèêíïóôõúüç0-9\s]/gi, "")
@@ -426,6 +541,58 @@ function normalizeName(name: string): string {
 async function getExistingLeadNames(): Promise<string[]> {
   const { data } = await supabase.from("leads").select("empresa_nome");
   return (data || []).map((l: any) => l.empresa_nome);
+}
+
+// Cache de contexto da startup (evita 6+ queries ao DB por pipeline)
+let _startupContextCache: { text: string; ts: number } | null = null;
+async function getCachedStartupContext(): Promise<string> {
+  if (_startupContextCache && Date.now() - _startupContextCache.ts < 5 * 60 * 1000) {
+    return _startupContextCache.text;
+  }
+  const text = await getStartupContext();
+  _startupContextCache = { text, ts: Date.now() };
+  return text;
+}
+
+// Jina Reader: extrai conteúdo de um site como markdown (grátis)
+async function fetchSiteContent(url: string): Promise<string> {
+  if (!url || url === "desconhecido") return "";
+  try {
+    const cleanUrl = url.startsWith("http") ? url : `https://${url}`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    const res = await fetch(`https://r.jina.ai/${cleanUrl}`, {
+      signal: controller.signal,
+      headers: { "Accept": "text/plain" },
+    });
+    clearTimeout(timeout);
+    if (!res.ok) return "";
+    let text = await res.text();
+    // Limitar a 2000 chars para não explodir tokens
+    if (text.length > 2000) text = text.substring(0, 2000) + "...";
+    return text;
+  } catch {
+    return "";
+  }
+}
+
+// Buscar ICPs extraídos dos cases para referência no debate
+async function getCasesIcpReference(): Promise<string> {
+  const { data: cases } = await supabase
+    .from("cases")
+    .select("empresa_nome, empresa_setor, empresa_porte, icp_extraido")
+    .not("icp_extraido", "is", null)
+    .order("created_at", { ascending: false })
+    .limit(10);
+
+  if (!cases || cases.length === 0) return "";
+
+  const refs = cases.map((c: any) => {
+    const icp = c.icp_extraido || {};
+    return `- ${c.empresa_nome} (${c.empresa_setor || "N/A"}, ${c.empresa_porte || "N/A"}) → ICP: ${icp.industria || ""}, ${icp.cargo_alvo || icp.cargo_decisor || ""}, ${icp.porte_empresa || ""}`;
+  }).join("\n");
+
+  return `\n\n=== CASES DE SUCESSO (empresas que já converteram — use como referência de scoring) ===\n${refs}\nEmpresas parecidas com estes cases devem receber BÔNUS no score.\n`;
 }
 
 const PESQUISADORES = [
@@ -451,7 +618,7 @@ const PESQUISADORES = [
 
 async function runTripleSearch(pesquisaId: string, pesquisa: any) {
   const perfil = pesquisa.icp_perfis;
-  const startupContext = await getStartupContext();
+  const startupContext = await getCachedStartupContext();
   const keywords = pesquisa.keywords_aprovadas || pesquisa.keyword_sets;
   const criterios = pesquisa.criterios_icp || [];
 
@@ -494,13 +661,13 @@ async function runTripleSearch(pesquisaId: string, pesquisa: any) {
       const buscaId = busca?.id;
 
       try {
-        const response = await openai.chat.completions.create({
+        const response = await openai.responses.create({
           model: "gpt-4.1",
           temperature: pesquisador.temperatura,
-          response_format: { type: "json_object" },
-          messages: [
+          tools: [{ type: "web_search_preview" as const, search_context_size: "medium" as const }],
+          input: [
             {
-              role: "system",
+              role: "system" as const,
               content: `${pesquisador.persona}
 
 CONTEXTO DA STARTUP QUE ESTÁ PROSPECTANDO:
@@ -509,25 +676,21 @@ ${startupContext}
 === PALAVRAS-CHAVE PARA ESTA PESQUISA ===
 ${keywordsList}
 
-Use estas palavras-chave como guia para direcionar sua busca. Elas representam o ângulo específico desta pesquisa.
+Use estas palavras-chave para PESQUISAR NA INTERNET empresas reais. Você TEM acesso à internet via web search.
 
-=== CHECKLIST DE CRITÉRIOS DO ICP ===
-Para CADA empresa encontrada, você DEVE avaliar cada critério abaixo:
+${criteriosText ? `=== CHECKLIST DE CRITÉRIOS DO ICP ===
+Para CADA empresa encontrada, avalie cada critério abaixo:
 ${criteriosText}
 
 Para cada critério, avalie: "sim" (atende), "parcial" (atende parcialmente), "nao" (não atende).
-Inclua uma evidência curta justificando sua avaliação.
-${exclusionList}
-=== REGRAS ANTI-ALUCINAÇÃO — TOLERÂNCIA ZERO ===
-VOCÊ NÃO TEM ACESSO À INTERNET. Tudo que sabe vem do treinamento (dados até 2024).
-
-1. SÓ inclua empresas que você tem CERTEZA ABSOLUTA que existem — empresas que qualquer pessoa encontraria no Google.
-2. NÃO invente nomes de empresas. Se não consegue lembrar de 15 empresas reais, retorne MENOS. 8 empresas reais é melhor que 15 com empresas inventadas.
-3. Website: SÓ coloque se souber o domínio real. Senão = "desconhecido".
-4. Confiança: "alta" = certeza absoluta, "media" = provável, "baixa" = pode não existir.
-5. NÃO repita empresas com nomes diferentes.
-6. PREFIRA empresas conhecidas e facilmente verificáveis. Empresas obscuras provavelmente são alucinação.
-7. É MELHOR retornar menos empresas do que inventar empresas que não existem.
+` : ""}${exclusionList}
+=== REGRAS ===
+1. USE A WEB SEARCH para encontrar empresas REAIS. Pesquise usando as palavras-chave.
+2. SÓ inclua empresas que você ENCONTROU na pesquisa web — não invente.
+3. Para cada empresa, inclua o website REAL encontrado na pesquisa.
+4. Confiança: "alta" = encontrou na web, "media" = encontrou referência indireta, "baixa" = não confirmou na web.
+5. NÃO repita empresas. PREFIRA qualidade sobre quantidade.
+6. Se não encontrar 15 empresas reais, retorne MENOS. Qualidade > quantidade.
 
 Retorne JSON:
 {
@@ -540,21 +703,17 @@ Retorne JSON:
       "website": "URL real do site",
       "localizacao": "Cidade/Estado",
       "confianca": "alta/media/baixa",
-      "justificativa_icp": "Por que essa empresa é um bom ICP — seja ESPECÍFICO",
-      "validacao_criterios": [
-        {
-          "criterio_id": "c1",
-          "atende": "sim/parcial/nao",
-          "evidencia": "Evidência curta da avaliação"
-        }
-      ]
+      "justificativa_icp": "Por que essa empresa é um bom ICP — seja ESPECÍFICO"${criteriosText ? `,
+      "validacao_criterios": [{"criterio_id": "c1", "atende": "sim/parcial/nao", "evidencia": "..."}]` : ""}
     }
   ]
-}`
+}
+
+CRITICAL: Retorne APENAS o JSON acima, sem NENHUM texto antes ou depois. Sem explicações, sem markdown, sem backticks. Apenas o JSON puro.`
             },
             {
-              role: "user",
-              content: `Encontre as TOP 15 empresas REAIS que melhor se encaixam neste ICP, usando as palavras-chave fornecidas como guia:
+              role: "user" as const,
+              content: `PESQUISE NA INTERNET e encontre as TOP 15 empresas REAIS que melhor se encaixam neste ICP:
 
 - **Indústria/Segmento:** ${perfil.industria}
 - **Porte da empresa:** ${perfil.porte_empresa}
@@ -563,17 +722,31 @@ Retorne JSON:
 - **Localização:** ${pesquisa.localizacao}
 ${perfil.outros_criterios ? `- **Critérios adicionais:** ${perfil.outros_criterios}` : ""}
 
-IMPORTANTE:
-- Retorne até 15 empresas, todas REAIS e verificáveis
-- Avalie CADA critério da checklist para CADA empresa
-- Priorize empresas que atendem os critérios OBRIGATÓRIOS
-- A justificativa de ICP deve ser detalhada e específica, não genérica`
+USE WEB SEARCH para pesquisar: "${keywordsList} ${perfil.industria} ${pesquisa.localizacao}"
+
+IMPORTANTE: Encontre empresas REAIS usando web search. Retorne APENAS JSON puro.`
             },
           ],
         });
 
-        const parsed = JSON.parse(response.choices[0]?.message?.content || "{}");
+        let rawText = response.output_text || "";
+        // Fallback: try to get text from output items if output_text is empty
+        if (!rawText && response.output) {
+          for (const item of response.output) {
+            if (item.type === "message" && item.content) {
+              for (const c of item.content) {
+                if ((c as any).type === "output_text" || (c as any).type === "text") rawText += (c as any).text || "";
+              }
+            }
+          }
+        }
+        console.log(`[${pesquisador.id}] rawText (${rawText.length} chars): ${rawText.substring(0, 300)}`);
+        const parsed = extractJSON(rawText) || {};
         const empresas = parsed.empresas || [];
+        if (empresas.length === 0) {
+          console.log(`[${pesquisador.id}] WARNING: 0 empresas encontradas. Full text: ${rawText.substring(0, 1000)}`);
+        }
+        console.log(`[${pesquisador.id}] parsed ${empresas.length} empresas`);
 
         await supabase.from("pesquisas_buscas").update({
           empresas_encontradas: empresas,
@@ -615,8 +788,9 @@ IMPORTANTE:
 
 async function runDebate(pesquisaId: string, pesquisa: any) {
   const perfil = pesquisa.icp_perfis;
-  const startupContext = await getStartupContext();
+  const startupContext = await getCachedStartupContext();
   const criterios = pesquisa.criterios_icp || [];
+  const casesReference = await getCasesIcpReference();
 
   await supabase.from("pesquisas_icp").update({
     status: "debatendo",
@@ -643,7 +817,9 @@ async function runDebate(pesquisaId: string, pesquisa: any) {
 
   for (const busca of buscas) {
     for (const empresa of (busca.empresas_encontradas || [])) {
+      if (!empresa.nome) continue;
       const normalized = normalizeName(empresa.nome);
+      if (!normalized) continue;
 
       // Filtrar empresas já existentes em leads
       if (existingNames.includes(normalized)) continue;
@@ -695,7 +871,7 @@ async function runDebate(pesquisaId: string, pesquisa: any) {
 
 CONTEXTO DA STARTUP:
 ${startupContext}
-
+${casesReference}
 === CHECKLIST DE CRITÉRIOS DO ICP ===
 ${criteriosText}
 
@@ -794,7 +970,7 @@ IMPORTANTE:
 
 async function runDeepDive(pesquisaId: string, pesquisa: any) {
   const perfil = pesquisa.icp_perfis;
-  const startupContext = await getStartupContext();
+  const startupContext = await getCachedStartupContext();
   const decisorObrigatorio = pesquisa.decisor_obrigatorio !== false;
 
   await supabase.from("pesquisas_icp").update({
@@ -802,102 +978,155 @@ async function runDeepDive(pesquisaId: string, pesquisa: any) {
     updated_at: new Date().toISOString(),
   }).eq("id", pesquisaId);
 
-  // Pegar empresas aprovadas do debate
   const debateResult = pesquisa.debate_resultado;
   const empresas = debateResult?.empresas_aprovadas || debateResult?.empresas_selecionadas || [];
 
   if (empresas.length === 0) {
-    throw new Error("Nenhuma empresa selecionada para deep dive");
+    console.log("Deep dive: 0 empresas do debate, marcando como concluída sem leads");
+    await supabase.from("pesquisas_icp").update({
+      status: "concluida",
+      resultados_finais: [],
+      updated_at: new Date().toISOString(),
+    }).eq("id", pesquisaId);
+    return;
   }
 
   const decisorRule = decisorObrigatorio
-    ? `\n\n=== REGRA DECISOR OBRIGATÓRIO ===
-Se você NÃO consegue identificar com certeza o decisor (${perfil.cargo_alvo}) de uma empresa, EXCLUA essa empresa da lista de leads e NÃO a retorne.
-SÓ retorne empresas onde você tem CERTEZA de quem é o decisor real.
-É melhor retornar 5 leads com decisores reais do que 10 com decisores inventados.`
+    ? `\nSe NÃO encontrar o decisor (${perfil.cargo_alvo}) de uma empresa na web, EXCLUA essa empresa e NÃO a retorne. SÓ retorne empresas com decisor real encontrado.`
     : "";
 
-  const listaEmpresas = empresas.map((e: any, i: number) =>
-    `${i + 1}. ${e.nome} — ${e.descricao || ""} | Site: ${e.website || "desconhecido"} | Porte: ${e.porte || "N/A"} | Local: ${e.localizacao || "N/A"} | Setor: ${e.setor || "N/A"}`
-  ).join("\n");
+  // === PRÉ-ENRIQUECIMENTO: Jina Reader ===
+  console.log(`Deep dive ${pesquisaId}: enriquecendo ${empresas.length} empresas...`);
 
-  const response = await openai.chat.completions.create({
-    model: "gpt-4.1",
-    temperature: 0.2,
-    response_format: { type: "json_object" },
-    messages: [
-      {
-        role: "system",
-        content: `Você é um especialista em prospecção B2B e copywriting de vendas consultivas.
+  const enrichedEmpresas = await Promise.all(
+    empresas.map(async (e: any) => {
+      const siteContent = await fetchSiteContent(e.website);
+      return { ...e, _siteContent: siteContent };
+    })
+  );
+
+  // === DEEP DIVE EM BATCHES PARALELOS ===
+  const batchSize = 4;
+  const batches: any[][] = [];
+  for (let i = 0; i < enrichedEmpresas.length; i += batchSize) {
+    batches.push(enrichedEmpresas.slice(i, i + batchSize));
+  }
+
+  console.log(`Deep dive ${pesquisaId}: ${batches.length} batches de ~${batchSize} empresas`);
+
+  const batchResults = await Promise.allSettled(
+    batches.map(async (batch) => {
+      const listaEmpresas = batch.map((e: any, i: number) => {
+        let info = `${i + 1}. ${e.nome} | Site: ${e.website || "desconhecido"} | Porte: ${e.porte || "N/A"} | Local: ${e.localizacao || "N/A"} | Setor: ${e.setor || "N/A"}`;
+        if (e._siteContent) info += `\n   [CONTEÚDO DO SITE]: ${e._siteContent.substring(0, 500)}`;
+        return info;
+      }).join("\n\n");
+
+      const response = await openai.responses.create({
+        model: "gpt-4.1",
+        temperature: 0.2,
+        tools: [{ type: "web_search_preview" as const, search_context_size: "medium" as const }],
+        input: [
+          {
+            role: "system" as const,
+            content: `Você é um especialista em prospecção B2B e copywriting de vendas consultivas.
 
 CONTEXTO DA NOSSA STARTUP:
 ${startupContext}
 
-===============================================
-=== REGRAS ANTI-ALUCINAÇÃO — TOLERÂNCIA ZERO ===
-===============================================
+=== DADOS PRÉ-ENRIQUECIDOS ===
+Para algumas empresas, você já tem dados REAIS do site (via Jina Reader).
+PRIORIZE esses dados — eles são mais confiáveis que qualquer coisa que você sabe do treinamento.
 
-VOCÊ NÃO TEM ACESSO À INTERNET. Você NÃO pode pesquisar nada em tempo real.
-Tudo que você sabe vem do seu treinamento (dados até 2024).
-
-POR ISSO, SIGA ESTAS REGRAS À RISCA:
+=== REGRAS ANTI-ALUCINAÇÃO ===
+Você TEM acesso à internet via web search. USE para verificar dados.
 
 CONTATO/DECISOR:
-- SÓ preencha contato_nome se você tem CERTEZA ABSOLUTA de que essa pessoa existe E trabalha nessa empresa. Certeza absoluta = é uma pessoa PÚBLICA E CONHECIDA naquela empresa (ex: CEO que aparece em notícias, fundador famoso).
-- Se você não tem 100% de certeza → contato_nome = "Não identificado"
-- Se colocar um nome, ele DEVE ser verificável no Google. Se não seria encontrável, NÃO coloque.
-- contato_cargo: SÓ preencha se souber o cargo REAL. Não invente "Diretor de Vendas" porque parece provável.
-- contato_bio: SÓ preencha com fatos que você sabe serem verdade. Senão = "Informação não disponível publicamente"
-- contato_historico: mesma regra. Se não sabe = "Informação não disponível publicamente"
-- contato_linkedin: SÓ coloque se tem certeza do formato exato da URL. Senão = "não encontrado"
-- contato_email: SÓ coloque o padrão do domínio se souber o site. Marque confianca "baixa". Senão = vazio.
-- contato_instagram: SÓ se souber que existe. Senão = vazio.
+- PESQUISE NA WEB: "${perfil.cargo_alvo} [empresa] LinkedIn"
+- Se NÃO encontrar na web → contato_nome = "Não identificado"
+- NUNCA invente nomes. Um nome errado é PIOR que "Não identificado".
 
-É MELHOR ENTREGAR "Não identificado" DO QUE UM NOME ERRADO.
-Um nome errado é PIOR que nenhum nome — o usuário vai entrar em contato com a pessoa errada.
+=== QUANDO NÃO ENCONTRAR O DECISOR ===
+Se o contato for "Não identificado", você DEVE criar 3 ESTRATÉGIAS CONCRETAS e CRIATIVAS para chegar no decisor.
 
-EMPRESA:
-- Dados da empresa são mais confiáveis (são públicos). Preencha o que souber.
-- Se não souber algum dado = "desconhecido"
+CADA ESTRATÉGIA DEVE:
+1. Ser ESPECÍFICA pra essa empresa (use dados do site, LinkedIn da empresa, vagas abertas, eventos, etc.)
+2. Ter um CANAL concreto com nome/link/telefone REAL que você encontrou na web
+3. Ter um SCRIPT PERSONALIZADO que:
+   - Menciona algo específico da empresa (produto, mercado, notícia recente)
+   - Explica o que a Ramppy faz de forma natural e atrativa: "plataforma que treina vendedores com simulações de IA — tipo um sparring de vendas virtual que prepara o vendedor antes de cada reunião real"
+   - Tem personalidade — parece escrito por um founder de 17 anos, não um robô corporativo
+   - Gera curiosidade e vontade de ajudar/responder
+
+METODOLOGIA: COLD CALLING 2.0 (Receita Previsível — Aaron Ross)
+A regra de ouro: NUNCA vá direto no decisor frio. Encontre um REFERENCIADOR INTERNO que te conecte.
+
+ESTRATÉGIA PRINCIPAL — O "Referral Hack":
+1. Pesquise no LinkedIn alguém ABAIXO do decisor (SDR, AE, analista, coordenador)
+2. Mande uma mensagem CURTA e EDUCADA pedindo redirecionamento: "Ei [nome], tô tentando falar com quem cuida de [área] aí na [empresa]. Você consegue me apontar a direção certa?"
+3. Essa pessoa vai naturalmente encaminhar pro chefe — e quando chega via indicação interna, a taxa de resposta é 3x maior
+
+TIPOS DE ESTRATÉGIA (pesquise na web pra encontrar dados reais):
+
+1. REFERRAL INTERNO (prioridade máxima):
+   - Busque "[empresa] vendas/comercial/treinamento LinkedIn" e encontre alguém REAL abaixo do decisor
+   - Script: mensagem curta pedindo redirecionamento, NÃO venda — só peça pra apontar a pessoa certa
+   - Ex: "Ei Maria, tudo bem? Tô buscando quem cuida do treinamento do time comercial aí na [empresa]. Você sabe me dizer quem seria? Valeu!"
+
+2. EMAIL DE REFERRAL (cold email 2.0):
+   - Use o formato do site (nome@empresa.com) ou email genérico
+   - Assunto: "Direção certa na [empresa]?"
+   - Corpo: "Oi, tô tentando falar com quem cuida de [treinamento de vendedores/performance comercial] na [empresa]. Poderia me apontar a pessoa certa? Obrigado, Arthur — Ramppy"
+   - NÃO venda no primeiro email — só peça o redirecionamento
+
+3. CANAL CRIATIVO (diferenciação):
+   - Vagas abertas: "[empresa] vagas vendedor" → empresa crescendo = precisa de treino
+   - Eventos do setor: abordar no contexto do evento
+   - Posts no LinkedIn da empresa: comentar com valor antes de abordar
+   - Podcast/conteúdo da empresa: referenciar algo que disseram
+
+PROIBIDO:
+- Scripts genéricos tipo "Gostaríamos de discutir uma possível parceria"
+- Qualquer mensagem que funcione pra qualquer empresa — TEM que ser específica
+- Usar "[Seu Nome]" — use "Arthur" que é o founder
+- Tentar vender no primeiro contato quando não tem decisor — o objetivo é CHEGAR no decisor, não vender
 
 CONFIANÇA:
-- "alta" = você tem CERTEZA (pessoa pública, CEO famoso, dados amplamente conhecidos)
-- "media" = provável mas não 100% confirmado
-- "baixa" = estimativa, pode estar errado
+- "alta" = encontrado na web com certeza
+- "media" = encontrado na web mas sem certeza total
+- "baixa" = estimativa
 
-OUTREACH — REGRAS DE COPYWRITING:
+OUTREACH — REGRAS DE COPYWRITING (quando TEM decisor):
 
-Você é um dos melhores copywriters de vendas B2B do Brasil. Suas mensagens CONVERTEM porque são:
-- ESPECÍFICAS: mencionam algo concreto da empresa (produto, mercado, desafio real)
-- HUMANAS: parecem escritas por uma pessoa real, não por IA. Sem frases genéricas como "soluções inovadoras" ou "potencializar resultados"
-- DIRETAS: vão ao ponto sem enrolação corporativa
-- CURIOSAS: geram vontade de responder, não de ignorar
+Você é o Arthur, founder de 17 anos da Ramppy. Suas mensagens são diretas, curiosas e parecem de gente real.
 
-PROIBIDO usar estas frases genéricas (são detectáveis como IA):
+O QUE É A RAMPPY (use isso naturalmente nas mensagens):
+A Ramppy é uma plataforma de treino de vendedores com IA. Cria clientes sintéticos pra vendedor praticar antes de ir pro cliente real — tipo um sparring de vendas. Também analisa reuniões reais no Google Meet e gera feedback automático. O resultado: vendedor rampado mais rápido, conversão maior, gestor com visibilidade total.
+
+REGRAS:
+- Mencione algo CONCRETO que você sabe da empresa (produto, mercado, desafio, notícia)
+- Conecte esse fato com algo que a Ramppy resolve
+- Use linguagem de founder jovem, não de SDR com template
+- Assine como "Arthur" (não [Seu Nome])
+- Termine com pergunta que gera curiosidade
+
+PROIBIDO:
 - "potencializar", "alavancar", "sinergia", "solução inovadora", "agregar valor"
 - "Gostaria de conversar sobre uma parceria"
-- "Acredito que podemos ajudar"
-- Qualquer frase que serviria pra QUALQUER empresa
-
-ESTRUTURA POR CANAL:
+- Qualquer frase que serviria pra qualquer empresa
 
 LinkedIn (máx 280 chars):
-- Comece com algo ESPECÍFICO que você sabe sobre a empresa/pessoa
-- Faça uma conexão direta com um problema real que a Ramppy resolve
-- Termine com uma pergunta que gera curiosidade (não "podemos agendar uma call?")
-- Exemplo bom: "Vi que a [empresa] tem [X] vendedores fazendo demos online. Seus vendedores treinam com simulações antes das calls reais ou vão direto pro cliente?"
+- Algo específico da empresa → conexão com Ramppy → pergunta curiosa
+- Ex: "Vi que a [empresa] tá escalando o time comercial. Vocês treinam os novos vendedores com simulação antes de soltar pro cliente ou é na raça? Tamo construindo algo massa pra isso"
 
 Email (assunto + corpo, máx 120 palavras):
-- Assunto: curto, específico, gere curiosidade (não "Proposta de parceria")
-- Corpo: 1 parágrafo de contexto específico → 1 frase do que a Ramppy faz → 1 CTA simples
-- O email deve parecer escrito às 23h pelo fundador, não por um SDR com template
+- Assunto: específico, curto ("Treino de vendedores na [empresa]")
+- Corpo: 1 observação sobre a empresa → o que a Ramppy faz em 1 frase → CTA simples
 
 Instagram (máx 2 frases):
-- Super casual, como se já conhecesse do mercado
-- Referência algo real da empresa
-- Exemplo bom: "Cara, vi que a [empresa] tá crescendo o time de vendas. Tamo fazendo um negócio de treino com IA que acho que ia fazer sentido pra vocês"
+- Super casual: "Ei [nome], vi que a [empresa] tá com tudo. Tamo fazendo uma parada de treino com IA que ia encaixar demais aí"
 
-Se o contato for "Não identificado", direcione a mensagem para a empresa/cargo sem nome pessoal.
+Quando NÃO tem decisor: outreach fica VAZIO. As estratégias vão no campo "estrategias_acesso".
 
 Retorne JSON:
 {
@@ -923,55 +1152,92 @@ Retorne JSON:
       "contato_linkedin": "URL REAL ou não encontrado",
       "contato_email": "Email REAL ou vazio",
       "contato_instagram": "@real ou vazio",
-      "outreach_linkedin": "Mensagem personalizada para a EMPRESA",
-      "outreach_email": "Assunto: [assunto]\\n\\n[corpo personalizado]",
-      "outreach_instagram": "DM casual ou vazio",
+      "outreach_linkedin": "Mensagem personalizada (VAZIO se não tem decisor)",
+      "outreach_email": "Assunto + corpo (VAZIO se não tem decisor)",
+      "outreach_instagram": "DM casual (VAZIO se não tem decisor)",
+      "estrategias_acesso": [
+        {
+          "canal": "Onde/como abordar (ex: LinkedIn do SDR João, email genérico, evento X)",
+          "acao": "O que fazer concretamente",
+          "script": "Mensagem/script pronto pra usar nesse canal"
+        }
+      ],
       "score": 85,
       "confianca": "alta/media/baixa",
-      "fontes": "De onde você sabe cada informação (treinamento, conhecimento público, etc)"
+      "fontes": "De onde você sabe cada informação"
     }
   ]
-}`
-      },
-      {
-        role: "user",
-        content: `Para cada empresa abaixo, preencha os dados que você tem CERTEZA que são verdadeiros.
+}
 
-REGRA DE OURO: É melhor deixar "Não identificado" / "desconhecido" do que inventar QUALQUER dado.
+REGRA IMPORTANTE sobre estrategias_acesso:
+- Se ENCONTROU o decisor → estrategias_acesso = [] (array vazio), e preenche outreach normalmente
+- Se NÃO encontrou decisor → outreach fica vazio, e estrategias_acesso tem EXATAMENTE 3 estratégias concretas com canal + ação + script
 
-Para o decisor (${perfil.cargo_alvo}):
-- SÓ coloque um nome se for uma pessoa PÚBLICA e CONHECIDA naquela empresa
-- Se não tem certeza → "Não identificado" (isso é ACEITÁVEL e ESPERADO)
-- Faça outreach personalizado para a EMPRESA mesmo sem nome de contato
+CRITICAL: Retorne APENAS o JSON acima, sem NENHUM texto antes ou depois. Sem explicações, sem markdown, sem backticks. Apenas o JSON puro.`
+          },
+          {
+            role: "user" as const,
+            content: `PESQUISE NA INTERNET cada empresa abaixo. Use web search para encontrar decisores reais.
+Se tem [CONTEÚDO DO SITE], use para personalizar o outreach.
 
-Empresas:
+Empresas para investigar:
 ${listaEmpresas}
-${decisorRule}
-LEMBRE: Você NÃO tem acesso à internet. Não invente dados. "Não identificado" é a resposta CORRETA quando não sabe.`
-      },
-    ],
-  });
 
-  let leadsData: any[];
-  try {
-    const parsed = JSON.parse(response.choices[0]?.message?.content || "{}");
-    leadsData = parsed.leads || [];
-  } catch {
-    throw new Error("Falha ao processar resultados do deep dive");
+REGRA DE OURO: Dados da web search > "Não identificado". NUNCA invente.
+
+RESPONDA APENAS COM JSON PURO. Sem texto, sem explicações, sem markdown.`
+          },
+        ],
+      });
+
+      const rawText = response.output_text || "";
+      console.log(`Deep dive batch: output_text (${rawText.length} chars): ${rawText.substring(0, 200)}`);
+      const parsed = extractJSON(rawText) || {};
+      const leads = parsed.leads || [];
+      console.log(`Deep dive batch: ${leads.length} leads extraídos`);
+      return leads;
+    })
+  );
+
+  // Juntar resultados de todos os batches
+  let allLeads: any[] = [];
+  for (const result of batchResults) {
+    if (result.status === "fulfilled") {
+      allLeads = allLeads.concat(result.value);
+    } else {
+      console.error("Deep dive batch FALHOU:", result.reason?.message || result.reason);
+    }
+  }
+  console.log(`Deep dive ${pesquisaId}: total ${allLeads.length} leads de ${batchResults.length} batches`);
+
+  if (allLeads.length === 0) {
+    // Não tratar como erro fatal — marcar como concluída sem leads
+    console.log("Deep dive: 0 leads gerados, mas não é erro fatal");
+    await supabase.from("pesquisas_icp").update({
+      status: "concluida",
+      resultados_finais: [],
+      updated_at: new Date().toISOString(),
+    }).eq("id", pesquisaId);
+    return;
   }
 
   await supabase.from("pesquisas_icp").update({
-    resultados_finais: leadsData,
+    resultados_finais: allLeads,
     updated_at: new Date().toISOString(),
   }).eq("id", pesquisaId);
 
+  // Buscar coluna "Novos" do kanban
+  const { data: colNovos } = await supabase.from("kanban_colunas").select("id").order("posicao").limit(1);
+  const kanbanColunaId = colNovos?.[0]?.id || null;
+
   // Mapear leads com dados de origem do debate
-  const leadsToInsert = leadsData.map((l: any) => {
+  const leadsToInsert = allLeads.map((l: any) => {
     const debateEmpresa = empresas.find((e: any) =>
       normalizeName(e.nome) === normalizeName(l.empresa_nome)
     );
     return {
       pesquisa_id: pesquisaId,
+      kanban_coluna_id: kanbanColunaId,
       empresa_nome: l.empresa_nome || "Sem nome",
       empresa_descricao: l.empresa_descricao,
       empresa_porte: l.empresa_porte,
@@ -998,6 +1264,7 @@ LEMBRE: Você NÃO tem acesso à internet. Não invente dados. "Não identificad
       score: l.score || 0,
       confianca: l.confianca || "media",
       fontes: l.fontes,
+      estrategias_acesso: l.estrategias_acesso || null,
       busca_origem_id: debateEmpresa?.busca_origem_id || null,
       keywords_origem: debateEmpresa?.keywords_origem || null,
       debate_score: debateEmpresa?.score_total || null,
