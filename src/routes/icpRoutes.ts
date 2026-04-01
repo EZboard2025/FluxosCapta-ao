@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { supabase } from "../supabase.js";
 import { openai } from "../openai.js";
+import { geminiSearch } from "../gemini.js";
 import { getStartupContext } from "../configHub.js";
 
 export const icpRouter = Router();
@@ -43,41 +44,32 @@ icpRouter.post("/chat", async (req, res) => {
   const startupContext = await getStartupContext();
 
   try {
-    const response = await openai.chat.completions.create({
-      model: "gpt-4.1",
-      temperature: 0.7,
-      response_format: { type: "json_object" },
-      messages: [
-        {
-          role: "system",
-          content: `Você é um assistente especialista em prospecção B2B. Seu papel é ajudar o usuário a definir o perfil de cliente ideal (ICP) para pesquisa de leads.
+    const sysContent = `Você é um assistente RÁPIDO de prospecção B2B com acesso à internet. Ajude Arthur a definir ICPs.
 
-Contexto da startup do usuário:
+Contexto da startup:
 ${startupContext}
 
-Você deve conduzir uma conversa natural e amigável, fazendo UMA pergunta por vez para coletar as informações necessárias. Seja direto e objetivo.
+CAMPOS A COLETAR:
+1. nome - Nome do perfil de ICP
+2. industria - Segmento/indústria alvo
+3. porte_empresa - Porte (pequeno/médio/grande ou nº funcionários)
+4. cargo_alvo - Cargo do decisor
+5. objetivo - O que quer alcançar
+6. outros_criterios - Extras (opcional)
+7. localizacao - Onde pesquisar
 
-Os campos que você precisa coletar são:
-1. nome - Nome/apelido para esse perfil de ICP (ex: "SaaS B2B pequeno porte")
-2. industria - Indústria ou segmento alvo
-3. porte_empresa - Porte da empresa (1-10, 11-50, 51-200, 201-500, 500+ funcionários)
-4. cargo_alvo - Cargo do decisor/tomador de decisão
-5. objetivo - Objetivo do usuário com esses ICPs
-6. outros_criterios - Critérios extras (opcional)
-7. localizacao - Onde pesquisar (cidade/estado/país)
+COMPORTAMENTO:
+- Se o usuário mencionar uma EMPRESA, PESQUISE NA INTERNET sobre ela e preencha todos os campos possíveis.
+- Se descrever um PERFIL, preencha tudo que conseguir.
+- Use o contexto da Ramppy pra inferir objetivo e cargo_alvo.
+- NÃO faça perguntas desnecessárias. Preencha o máximo de uma vez.
+- Máximo 2-3 trocas de mensagem.
 
-REGRAS:
-- Faça UMA pergunta por vez
-- Quando o usuário responder, extraia o campo relevante
-- Sugira valores com base no que você sabe da startup do usuário
-- Seja informal e útil, como um colega de trabalho
-- Quando tiver todos os campos preenchidos, diga algo como "Perfeito! Tudo pronto, posso iniciar a pesquisa?"
-
-RESPONDA SEMPRE em JSON com esta estrutura:
+RESPONDA APENAS JSON:
 {
-  "mensagem": "sua mensagem para o usuário",
+  "mensagem": "sua mensagem curta",
   "campos": {
-    "nome": "valor ou null se ainda não coletado",
+    "nome": "valor ou null",
     "industria": "valor ou null",
     "porte_empresa": "valor ou null",
     "cargo_alvo": "valor ou null",
@@ -88,14 +80,20 @@ RESPONDA SEMPRE em JSON com esta estrutura:
   "pronto": false
 }
 
-O campo "pronto" deve ser true SOMENTE quando todos os campos obrigatórios (nome, industria, porte_empresa, cargo_alvo, objetivo, localizacao) estiverem preenchidos E o usuário confirmar.`
-        },
-        ...messages,
+"pronto" = true quando todos obrigatórios preenchidos. APENAS JSON PURO.`;
+
+    const response = await openai.responses.create({
+      model: "gpt-4.1",
+      temperature: 0.7,
+      tools: [{ type: "web_search_preview" as const, search_context_size: "medium" as const }],
+      input: [
+        { role: "system" as const, content: sysContent },
+        ...messages.map((m: any) => ({ role: m.role as "user" | "assistant", content: m.content })),
       ],
     });
 
-    const content = response.choices[0]?.message?.content || "{}";
-    const parsed = JSON.parse(content);
+    const rawText = response.output_text || "";
+    const parsed = extractJSON(rawText) || { mensagem: "Desculpe, tive um problema. Tente de novo.", campos: {}, pronto: false };
     res.json(parsed);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -151,6 +149,98 @@ icpRouter.get("/pesquisas/:id/status", async (req, res) => {
 });
 
 // ========== LEADS ==========
+icpRouter.post("/leads/:id/pessoas", async (req, res) => {
+  const { data: lead, error } = await supabase.from("leads").select("*").eq("id", req.params.id).single();
+  if (error || !lead) return res.status(404).json({ error: "Lead não encontrado" });
+
+  const startupContext = await getStartupContext();
+  const empresa = lead.empresa_nome || "";
+  const empresaEncoded = encodeURIComponent(empresa);
+
+  try {
+    const sysPrompt = `Você é um estrategista de prospecção B2B. Encontre PESSOAS REAIS que trabalham na empresa "${empresa}".
+
+CONTEXTO: A Ramppy treina vendedores com simulações de IA. Arthur (founder, 17 anos) quer abordar essa empresa.
+${startupContext}
+
+REGRAS:
+- Pesquise na web: site da empresa, Google, notícias, redes sociais, LinkedIn
+- QUALQUER pessoa que trabalhe lá serve — não precisa ser C-level
+- VERIFIQUE que a pessoa trabalha EXATAMENTE na "${empresa}" — não em empresas com nome parecido
+- Se encontrou nome mas não LinkedIn direto, gere link de busca
+- NUNCA use placeholders como "[Nome do Diretor]" — use nome REAL ou "Oi, tudo bem?"
+- Scripts informais, assinados como Arthur
+
+Retorne JSON:
+{
+  "pessoas": [
+    {
+      "nome": "Nome completo REAL",
+      "cargo": "Cargo real",
+      "linkedin": "",
+      "linkedin_busca": "URL de busca no LinkedIn",
+      "fonte": "Onde encontrou",
+      "relevancia": "alta/media/baixa",
+      "porque": "Por que abordar",
+      "abordagem": "Script Cold Calling 2.0"
+    }
+  ]
+}
+APENAS JSON PURO.`;
+
+    const userPrompt = `Encontre pessoas REAIS da empresa EXATA "${empresa}".
+${lead.empresa_website ? `Site: ${lead.empresa_website}` : ""}
+Setor: ${lead.empresa_setor || "N/A"} | Porte: ${lead.empresa_porte || "N/A"} | Local: ${lead.empresa_localizacao || "N/A"}
+
+Pesquise: "${empresa} equipe", "${empresa} diretores", "${empresa} LinkedIn"
+${lead.empresa_website ? `"${lead.empresa_website} equipe", "${lead.empresa_website} sobre"` : ""}
+
+Link de busca LinkedIn: https://www.linkedin.com/search/results/people/?keywords=CARGO+${empresaEncoded}
+
+5-8 pessoas. JSON PURO.`;
+
+    // Rodar GPT + Gemini em paralelo
+    console.log(`Busca pessoas [${empresa}]: GPT + Gemini em paralelo`);
+    const [gptResult, geminiResult] = await Promise.allSettled([
+      openai.responses.create({
+        model: "gpt-4.1",
+        temperature: 0.3,
+        tools: [{ type: "web_search_preview" as const, search_context_size: "high" as const }],
+        input: [
+          { role: "system" as const, content: sysPrompt },
+          { role: "user" as const, content: userPrompt },
+        ],
+      }).then(r => r.output_text || ""),
+      // TODO: descomentar quando ativar billing do Gemini
+      // geminiSearch(sysPrompt, userPrompt, 0.3),
+      Promise.resolve(""), // placeholder
+    ]);
+
+    const gptText = gptResult.status === "fulfilled" ? gptResult.value : "";
+    const geminiText = geminiResult.status === "fulfilled" ? geminiResult.value : "";
+
+    console.log(`GPT pessoas: ${gptText.length} chars | Gemini pessoas: ${geminiText.length} chars`);
+
+    const gptPessoas = (extractJSON(gptText)?.pessoas || []).map((p: any) => ({ ...p, provider: "GPT" }));
+    const geminiPessoas = (extractJSON(geminiText)?.pessoas || []).map((p: any) => ({ ...p, provider: "Gemini" }));
+
+    // Deduplicar por nome
+    const seen = new Set<string>();
+    const todas = [...gptPessoas, ...geminiPessoas].filter((p: any) => {
+      const key = (p.nome || "").toLowerCase().trim();
+      if (!key || key === "buscar no linkedin" || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+
+    console.log(`Total pessoas: ${todas.length} (GPT: ${gptPessoas.length}, Gemini: ${geminiPessoas.length})`);
+    res.json({ pessoas: todas });
+  } catch (err: any) {
+    console.error("Erro ao buscar pessoas:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 icpRouter.get("/leads", async (_req, res) => {
   const { data, error } = await supabase.from("leads").select("*").order("score", { ascending: false });
   if (error) return res.status(500).json({ error: error.message });
@@ -598,18 +688,24 @@ async function getCasesIcpReference(): Promise<string> {
 const PESQUISADORES = [
   {
     id: "pesquisador_a",
+    label: "Conservador (GPT)",
+    provider: "openai" as const,
     persona: "Você é um analista de mercado B2B conservador com 20 anos de experiência. Foca em empresas ESTABELECIDAS, líderes de mercado, com presença digital forte e reputação sólida. Prefere empresas com histórico comprovado.",
     temperatura: 0.3,
     keywordSet: "set_mercado" as const,
   },
   {
     id: "pesquisador_b",
+    label: "Inovador (GPT)",
+    provider: "openai" as const, // TODO: trocar pra "gemini" quando ativar billing
     persona: "Você é um scout de inovação e startups em crescimento. Busca empresas em CRESCIMENTO RÁPIDO, disruptivas, com potencial inexplorado. Foca em empresas que estão escalando e podem precisar de soluções novas.",
     temperatura: 0.7,
     keywordSet: "set_dores" as const,
   },
   {
     id: "pesquisador_c",
+    label: "Especialista (GPT)",
+    provider: "openai" as const,
     persona: "Você é um especialista setorial profundo. Conhece os NICHOS, os players menores mas relevantes, as tendências específicas do setor. Busca empresas que outros pesquisadores não encontrariam.",
     temperatura: 0.5,
     keywordSet: "set_tecnologia" as const,
@@ -661,14 +757,7 @@ async function runTripleSearch(pesquisaId: string, pesquisa: any) {
       const buscaId = busca?.id;
 
       try {
-        const response = await openai.responses.create({
-          model: "gpt-4.1",
-          temperature: pesquisador.temperatura,
-          tools: [{ type: "web_search_preview" as const, search_context_size: "medium" as const }],
-          input: [
-            {
-              role: "system" as const,
-              content: `${pesquisador.persona}
+        const sysPrompt = `${pesquisador.persona}
 
 CONTEXTO DA STARTUP QUE ESTÁ PROSPECTANDO:
 ${startupContext}
@@ -676,7 +765,7 @@ ${startupContext}
 === PALAVRAS-CHAVE PARA ESTA PESQUISA ===
 ${keywordsList}
 
-Use estas palavras-chave para PESQUISAR NA INTERNET empresas reais. Você TEM acesso à internet via web search.
+Use estas palavras-chave para PESQUISAR NA INTERNET empresas reais.
 
 ${criteriosText ? `=== CHECKLIST DE CRITÉRIOS DO ICP ===
 Para CADA empresa encontrada, avalie cada critério abaixo:
@@ -685,10 +774,10 @@ ${criteriosText}
 Para cada critério, avalie: "sim" (atende), "parcial" (atende parcialmente), "nao" (não atende).
 ` : ""}${exclusionList}
 === REGRAS ===
-1. USE A WEB SEARCH para encontrar empresas REAIS. Pesquise usando as palavras-chave.
-2. SÓ inclua empresas que você ENCONTROU na pesquisa web — não invente.
-3. Para cada empresa, inclua o website REAL encontrado na pesquisa.
-4. Confiança: "alta" = encontrou na web, "media" = encontrou referência indireta, "baixa" = não confirmou na web.
+1. Pesquise na internet empresas REAIS usando as palavras-chave.
+2. SÓ inclua empresas que você ENCONTROU na pesquisa — não invente.
+3. Para cada empresa, inclua o website REAL encontrado.
+4. Confiança: "alta" = encontrou na web, "media" = referência indireta, "baixa" = não confirmou.
 5. NÃO repita empresas. PREFIRA qualidade sobre quantidade.
 6. Se não encontrar 15 empresas reais, retorne MENOS. Qualidade > quantidade.
 
@@ -709,11 +798,9 @@ Retorne JSON:
   ]
 }
 
-CRITICAL: Retorne APENAS o JSON acima, sem NENHUM texto antes ou depois. Sem explicações, sem markdown, sem backticks. Apenas o JSON puro.`
-            },
-            {
-              role: "user" as const,
-              content: `PESQUISE NA INTERNET e encontre as TOP 15 empresas REAIS que melhor se encaixam neste ICP:
+CRITICAL: Retorne APENAS o JSON, sem texto, sem markdown, sem backticks.`;
+
+        const userPrompt = `Encontre as TOP 15 empresas REAIS que melhor se encaixam neste ICP:
 
 - **Indústria/Segmento:** ${perfil.industria}
 - **Porte da empresa:** ${perfil.porte_empresa}
@@ -722,20 +809,33 @@ CRITICAL: Retorne APENAS o JSON acima, sem NENHUM texto antes ou depois. Sem exp
 - **Localização:** ${pesquisa.localizacao}
 ${perfil.outros_criterios ? `- **Critérios adicionais:** ${perfil.outros_criterios}` : ""}
 
-USE WEB SEARCH para pesquisar: "${keywordsList} ${perfil.industria} ${pesquisa.localizacao}"
+Pesquise: "${keywordsList} ${perfil.industria} ${pesquisa.localizacao}"
 
-IMPORTANTE: Encontre empresas REAIS usando web search. Retorne APENAS JSON puro.`
-            },
-          ],
-        });
+Retorne APENAS JSON puro.`;
 
-        let rawText = response.output_text || "";
-        // Fallback: try to get text from output items if output_text is empty
-        if (!rawText && response.output) {
-          for (const item of response.output) {
-            if (item.type === "message" && item.content) {
-              for (const c of item.content) {
-                if ((c as any).type === "output_text" || (c as any).type === "text") rawText += (c as any).text || "";
+        let rawText = "";
+
+        if ((pesquisador.provider as string) === "gemini") {
+          console.log(`[${pesquisador.id}] Usando GEMINI 2.5 Pro`);
+          rawText = await geminiSearch(sysPrompt, userPrompt, pesquisador.temperatura);
+        } else {
+          console.log(`[${pesquisador.id}] Usando GPT-4.1`);
+          const response = await openai.responses.create({
+            model: "gpt-4.1",
+            temperature: pesquisador.temperatura,
+            tools: [{ type: "web_search_preview" as const, search_context_size: "medium" as const }],
+            input: [
+              { role: "system" as const, content: sysPrompt },
+              { role: "user" as const, content: userPrompt },
+            ],
+          });
+          rawText = response.output_text || "";
+          if (!rawText && response.output) {
+            for (const item of response.output) {
+              if (item.type === "message" && item.content) {
+                for (const c of item.content) {
+                  if ((c as any).type === "output_text" || (c as any).type === "text") rawText += (c as any).text || "";
+                }
               }
             }
           }

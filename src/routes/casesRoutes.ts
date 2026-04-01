@@ -5,6 +5,18 @@ import { getStartupContext } from "../configHub.js";
 
 export const casesRouter = Router();
 
+function extractJSON(text: string): any {
+  if (!text) return null;
+  const cleaned = text.replace(/【[^】]*】/g, "").replace(/```json\s*/g, "").replace(/```\s*/g, "").replace(/,\s*([}\]])/g, "$1").trim();
+  try { return JSON.parse(cleaned); } catch {}
+  const first = cleaned.indexOf("{");
+  const last = cleaned.lastIndexOf("}");
+  if (first !== -1 && last > first) {
+    try { return JSON.parse(cleaned.substring(first, last + 1)); } catch {}
+  }
+  return null;
+}
+
 // ========== CRUD ==========
 casesRouter.get("/", async (_req, res) => {
   const { data, error } = await supabase.from("cases").select("*").order("created_at", { ascending: false });
@@ -29,46 +41,73 @@ casesRouter.post("/pesquisar-links", async (req, res) => {
   const { links } = req.body;
   if (!links || links.length === 0) return res.json({ resultado: "" });
 
-  const startupContext = await getStartupContext();
-  const linkList = links.map((l: string, i: number) => `${i + 1}. ${l}`).join("\n");
-
   try {
-    const response = await openai.chat.completions.create({
-      model: "gpt-4.1",
-      temperature: 0.4,
-      messages: [
-        {
-          role: "system",
-          content: `Você é um pesquisador especialista. O usuário vai te passar links de LinkedIn, sites de empresas, Instagram, etc. Use TODO o seu conhecimento de treino para extrair o máximo de informações sobre cada link.
+    // Ler conteúdo REAL de cada link via Jina Reader
+    const contents = await Promise.all(
+      links.map(async (url: string) => {
+        try {
+          const cleanUrl = url.startsWith("http") ? url : `https://${url}`;
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 15000);
+          const r = await fetch(`https://r.jina.ai/${cleanUrl}`, {
+            signal: controller.signal,
+            headers: { "Accept": "text/plain" },
+          });
+          clearTimeout(timeout);
+          if (!r.ok) return { url, content: "" };
+          let text = await r.text();
+          if (text.length > 3000) text = text.substring(0, 3000) + "...";
+          return { url, content: text };
+        } catch {
+          return { url, content: "" };
+        }
+      })
+    );
 
-Para cada link, extraia:
-- Nome da pessoa/empresa
-- O que faz / descrição
-- Cargo (se pessoa)
-- Empresa onde trabalha (se pessoa)
-- Setor/indústria
-- Localização
-- Porte da empresa
-- Website
-- Qualquer outra informação relevante
+    const hasContent = contents.some(c => c.content && c.content.length > 50);
 
-REGRAS:
-- Use seu conhecimento de treino sobre esses perfis/empresas
-- Se não sabe algo, diga "não encontrado"
-- NÃO invente dados — só informe o que você tem confiança
-- Organize as informações de forma clara
+    let resultado = "";
 
-Contexto da startup que está pesquisando:
-${startupContext}`
-        },
-        {
-          role: "user",
-          content: `Pesquise e extraia todas as informações possíveis destes links:\n${linkList}`
-        },
-      ],
-    });
+    if (hasContent) {
+      // Jina conseguiu ler — resumir com IA
+      const contentText = contents
+        .map(c => `=== ${c.url} ===\n${c.content || "(não conseguiu ler)"}`)
+        .join("\n\n");
 
-    const resultado = response.choices[0]?.message?.content || "";
+      const response = await openai.chat.completions.create({
+        model: "gpt-4.1",
+        temperature: 0.3,
+        messages: [
+          {
+            role: "system",
+            content: `Analise o conteúdo extraído dos sites e faça um resumo com: nome da empresa/pessoa, o que faz, setor, porte, localização, cargo do contato, website. Use APENAS as informações abaixo.`
+          },
+          { role: "user", content: `Conteúdo:\n\n${contentText}` },
+        ],
+      });
+      resultado = response.choices[0]?.message?.content || "";
+    } else {
+      // Jina falhou — usar web search como fallback
+      console.log("Jina falhou nos links, usando web search como fallback");
+      const linkList = links.join(", ");
+      const response = await openai.responses.create({
+        model: "gpt-4.1",
+        temperature: 0.3,
+        tools: [{ type: "web_search_preview" as const, search_context_size: "high" as const }],
+        input: [
+          {
+            role: "system" as const,
+            content: `Pesquise na internet sobre os links/empresas abaixo. Extraia: nome da empresa/pessoa, o que faz, setor, porte, localização, cargo, website. Seja detalhado e preciso.`
+          },
+          {
+            role: "user" as const,
+            content: `Pesquise sobre: ${linkList}\n\nEncontre o máximo de informações possível sobre cada um.`
+          },
+        ],
+      });
+      resultado = response.output_text || "";
+    }
+
     res.json({ resultado });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -86,83 +125,39 @@ casesRouter.post("/chat", async (req, res) => {
     : "";
 
   try {
-    const response = await openai.chat.completions.create({
-      model: "gpt-4.1",
-      temperature: 0.6,
-      response_format: { type: "json_object" },
-      messages: [
-        {
-          role: "system",
-          content: `Você é um analista de sucesso do cliente. Seu papel é ajudar o usuário a registrar um CASE de sucesso — um cliente, parceria ou ICP que deu certo.
+    const sysContent = `Você é um analista de cases de sucesso. Preencha os campos com base nas informações disponíveis.
 
 Contexto da startup:
 ${startupContext}
 ${linkSection}
 
-Conduza uma conversa natural e eficiente. Colete TODOS estes campos:
+CAMPOS:
+empresa_nome, empresa_descricao, empresa_setor, empresa_porte, empresa_localizacao, empresa_website,
+contato_nome, contato_cargo, contato_email, contato_linkedin,
+tipo ("cliente"/"parceiro"/"icp_convertido"), como_chegou, resultado, justificativa_sucesso, aprendizados
 
-DADOS DA EMPRESA (equivalente ao ICP):
-1. empresa_nome - Nome da empresa
-2. empresa_descricao - O que a empresa faz (detalhado)
-3. empresa_setor - Setor/indústria (ex: SaaS, E-commerce, Fintech)
-4. empresa_porte - Porte (ex: 1-10, 11-50, 51-200, 201-500, 500+ funcionários)
-5. empresa_localizacao - Cidade/Estado/País
-6. empresa_website - Site (opcional)
+REGRAS:
+1. Se tem INFORMAÇÕES DOS LINKS acima, USE-AS AGORA pra preencher empresa_nome, empresa_descricao, empresa_setor, empresa_porte, empresa_localizacao, empresa_website. São dados confiáveis.
+2. Preencha o MÁXIMO de campos possível na PRIMEIRA resposta. Não espere — preencha agora.
+3. Só pergunte o que realmente falta (resultado, justificativa, tipo, como chegou).
+4. Mensagem CURTA. O sistema mostra os campos visualmente.
+5. "pronto" = true quando tiver empresa_nome + empresa_setor + tipo + justificativa_sucesso.
 
-DADOS DO DECISOR:
-7. contato_nome - Nome do contato/decisor principal
-8. contato_cargo - Cargo (ex: CEO, CTO, Head de Vendas)
-9. contato_email - Email (opcional)
-10. contato_linkedin - URL do LinkedIn (opcional)
+RESPONDA APENAS JSON PURO:
+{"mensagem":"...","campos":{"empresa_nome":"...","empresa_descricao":"...","empresa_setor":"...","empresa_porte":"...","empresa_localizacao":"...","empresa_website":"...","contato_nome":null,"contato_cargo":null,"contato_email":null,"contato_linkedin":null,"tipo":null,"como_chegou":null,"resultado":null,"justificativa_sucesso":null,"aprendizados":null},"pronto":false}`;
 
-DADOS DO CASE:
-11. tipo - "cliente", "parceiro" ou "icp_convertido"
-12. como_chegou - Como esse cliente/parceiro chegou até vocês (canal de aquisição)
-13. resultado - Qual foi o resultado/impacto concreto da parceria
-14. justificativa_sucesso - Por que deu certo? O que fez funcionar? Seja detalhado
-15. aprendizados - O que aprenderam com esse case que pode ser replicado
-
-=== REGRAS ===
-
-1. PREENCHA TUDO QUE PUDER: Na sua PRIMEIRA resposta, preencha TODOS os campos que você conseguir com base nas informações disponíveis (pesquisa de links, contexto, mensagem do usuário). Preencha o máximo possível de uma vez.
-
-2. SE TEM INFORMAÇÕES DE PESQUISA DE LINKS acima, USE-AS AGORA para preencher empresa_nome, empresa_descricao, empresa_setor, empresa_porte, empresa_localizacao, empresa_website, contato_nome, contato_cargo etc. Esses dados são confiáveis.
-
-3. SUA MENSAGEM DEVE SER CURTA: Não liste os campos — o sistema mostra visualmente. Só pergunte o que FALTA (resultado, justificativa, tipo, como chegou, aprendizados).
-
-4. Quando tiver os essenciais (empresa_nome, empresa_setor, empresa_porte, contato_cargo, empresa_localizacao, tipo, justificativa_sucesso), marque pronto=true.
-
-5. NÃO invente dados que não tem. Se não sabe algo, deixe null e pergunte.
-
-RESPONDA SEMPRE em JSON:
-{
-  "mensagem": "sua mensagem",
-  "campos": {
-    "empresa_nome": "valor ou null",
-    "empresa_descricao": "valor ou null",
-    "empresa_setor": "valor ou null",
-    "empresa_porte": "valor ou null",
-    "empresa_localizacao": "valor ou null",
-    "empresa_website": "valor ou null",
-    "contato_nome": "valor ou null",
-    "contato_cargo": "valor ou null",
-    "contato_email": "valor ou null",
-    "contato_linkedin": "valor ou null",
-    "tipo": "valor ou null",
-    "como_chegou": "valor ou null",
-    "resultado": "valor ou null",
-    "justificativa_sucesso": "valor ou null",
-    "aprendizados": "valor ou null"
-  },
-  "pronto": false
-}`
-        },
-        ...messages,
+    const response = await openai.responses.create({
+      model: "gpt-4.1",
+      temperature: 0.6,
+      tools: [{ type: "web_search_preview" as const, search_context_size: "medium" as const }],
+      input: [
+        { role: "system" as const, content: sysContent },
+        ...messages.map((m: any) => ({ role: m.role as "user" | "assistant", content: m.content })),
       ],
     });
 
-    const content = response.choices[0]?.message?.content || "{}";
-    const parsed = JSON.parse(content);
+    const rawText = response.output_text || "";
+    const parsed = extractJSON(rawText) || { mensagem: "Desculpe, tive um problema. Tente de novo.", campos: {}, pronto: false };
     res.json(parsed);
   } catch (err: any) {
     res.status(500).json({ error: err.message });

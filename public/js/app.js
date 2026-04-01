@@ -522,7 +522,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (!kwRes.ok) { const txt = await kwRes.text(); throw new Error(`Servidor retornou ${kwRes.status}`); }
         const kwData = await kwRes.json();
         if (kwData.error) throw new Error(kwData.error);
-        renderKeywordsUI(kwData.keyword_sets, kwData.criterios);
+        renderKeywordsUI(kwData.keyword_sets, kwData.criterios); enableAprovarBtn();
       } catch (err) {
         document.getElementById("keywords-grid").innerHTML = `<div style="text-align:center;padding:40px;color:var(--red);">Erro: ${err.message}</div>`;
       }
@@ -816,7 +816,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (!kwRes.ok) { const txt = await kwRes.text(); throw new Error(`Servidor retornou ${kwRes.status}: ${txt.substring(0, 100)}`); }
         const kwData = await kwRes.json();
         if (kwData.error) throw new Error(kwData.error);
-        renderKeywordsUI(kwData.keyword_sets, kwData.criterios);
+        renderKeywordsUI(kwData.keyword_sets, kwData.criterios); enableAprovarBtn();
         goToStep(2);
       } catch (err) {
         addBubble("Erro ao gerar keywords: " + err.message, "ai");
@@ -963,7 +963,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // Habilitar botão de aprovar
     const btnAprovar = document.getElementById("btn-aprovar-keywords");
-    if (btnAprovar) btnAprovar.disabled = false;
+    if (btnAprovar) { btnAprovar.disabled = false; btnAprovar.style.pointerEvents = "auto"; btnAprovar.style.opacity = "1"; }
+  }
+
+  function enableAprovarBtn() {
+    const btn = document.getElementById("btn-aprovar-keywords");
+    if (btn) { btn.disabled = false; btn.style.pointerEvents = "auto"; btn.style.opacity = "1"; }
   }
 
   window.removeKeyword = (setKey, index) => {
@@ -1878,7 +1883,7 @@ document.addEventListener("DOMContentLoaded", () => {
       try {
         const kwRes = await fetch(`/api/icp/pesquisas/${currentPesquisaId}/gerar-keywords`, { method: "POST" });
         const kwData = await kwRes.json();
-        renderKeywordsUI(kwData.keyword_sets, kwData.criterios_icp);
+        renderKeywordsUI(kwData.keyword_sets, kwData.criterios_icp); enableAprovarBtn();
       } catch (err) {
         document.getElementById("keywords-grid").innerHTML = '<div style="color:red;padding:20px;">Erro ao gerar keywords. Tente novamente.</div>';
       }
@@ -2089,8 +2094,69 @@ document.addEventListener("DOMContentLoaded", () => {
           <p style="font-size:13px;margin:4px 0 0;color:#333;">${escapeHtml(l.motivo_nao_qualificado)}</p>
         </div>
       </div>` : ""}
+
+      <div style="border-top:1px solid #eee;padding-top:16px;margin-top:16px;">
+        <button class="btn-primary" id="btn-buscar-pessoas-${l.id}" onclick="buscarPessoas('${l.id}')" style="width:100%;justify-content:center;">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          Procurar pessoas relacionadas
+        </button>
+        <div id="pessoas-result-${l.id}" style="margin-top:12px;"></div>
+      </div>
     </div>`;
     document.body.appendChild(modal);
+  };
+
+  window.buscarPessoas = async (leadId) => {
+    const btn = document.getElementById("btn-buscar-pessoas-" + leadId);
+    const container = document.getElementById("pessoas-result-" + leadId);
+    btn.disabled = true;
+    btn.innerHTML = "Buscando pessoas...";
+    container.innerHTML = '<div style="text-align:center;padding:20px;color:#888;">Buscando com GPT + Gemini em paralelo...</div>';
+
+    try {
+      const res = await fetch(`/api/icp/leads/${leadId}/pessoas`, { method: "POST" });
+      const data = await res.json();
+      const pessoas = data.pessoas || [];
+
+      if (!pessoas.length) {
+        container.innerHTML = '<p style="color:#888;font-size:13px;text-align:center;">Nenhuma pessoa encontrada.</p>';
+        btn.innerHTML = "Tentar novamente";
+        btn.disabled = false;
+        return;
+      }
+
+      container.innerHTML = pessoas.map((p, i) => `
+        <div style="padding:12px;background:#f8f9fa;border-radius:8px;margin-bottom:8px;border-left:3px solid #0077b5;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;">
+            <div>
+              <div style="font-weight:600;font-size:14px;">${escapeHtml(p.nome || "—")}</div>
+              <div style="font-size:12px;color:#666;">${escapeHtml(p.cargo || "—")}</div>
+            </div>
+            <div style="display:flex;gap:4px;align-items:center;">
+              ${p.provider ? `<span style="font-size:10px;padding:2px 6px;border-radius:4px;background:#f0f0f0;color:#888;">${p.provider}</span>` : ""}
+              ${p.relevancia ? `<span style="font-size:11px;padding:2px 8px;border-radius:4px;background:${p.relevancia === 'alta' ? '#e8f5e9;color:#2DB744' : p.relevancia === 'media' ? '#fff8e1;color:#f59e0b' : '#f0f0f0;color:#888'};">${p.relevancia}</span>` : ""}
+            </div>
+          </div>
+          ${p.porque ? `<p style="font-size:12px;color:#555;margin:6px 0 0;">${escapeHtml(p.porque)}</p>` : ""}
+          ${p.fonte ? `<p style="font-size:10px;color:#999;margin:4px 0 0;font-style:italic;">Fonte: ${escapeHtml(p.fonte)}</p>` : ""}
+          <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
+            ${isUrl(p.linkedin) ? `<a href="${safeUrl(p.linkedin)}" target="_blank" style="font-size:11px;padding:4px 8px;background:#0077b510;color:#0077b5;border-radius:4px;text-decoration:none;font-weight:600;">Perfil LinkedIn</a>` : ""}
+            ${!isUrl(p.linkedin) && isUrl(p.linkedin_busca) ? `<a href="${safeUrl(p.linkedin_busca)}" target="_blank" style="font-size:11px;padding:4px 8px;background:#0077b510;color:#0077b5;border-radius:4px;text-decoration:none;">Buscar no LinkedIn</a>` : ""}
+            ${!isUrl(p.linkedin) && !isUrl(p.linkedin_busca) && p.nome ? `<a href="https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(p.nome + ' ' + (p.cargo || ''))}" target="_blank" style="font-size:11px;padding:4px 8px;background:#0077b510;color:#0077b5;border-radius:4px;text-decoration:none;">Buscar no LinkedIn</a>` : ""}
+            ${p.email && p.email.includes("@") ? `<a href="mailto:${p.email}" style="font-size:11px;padding:4px 8px;background:#f59e0b10;color:#f59e0b;border-radius:4px;text-decoration:none;">${escapeHtml(p.email)}</a>` : ""}
+          </div>
+          ${p.abordagem ? `<div style="margin-top:8px;padding:8px;background:white;border-radius:4px;font-size:12px;color:#333;">${escapeHtml(p.abordagem)}</div>
+          <button onclick="navigator.clipboard.writeText(${JSON.stringify(p.abordagem || '').replace(/'/g,"\\'")})" style="margin-top:4px;background:none;border:none;color:var(--green-primary);cursor:pointer;font-size:11px;font-weight:600;">Copiar</button>` : ""}
+        </div>
+      `).join("");
+
+      btn.innerHTML = "Buscar novamente";
+      btn.disabled = false;
+    } catch (err) {
+      container.innerHTML = '<p style="color:#ef4444;font-size:13px;">Erro ao buscar. Tente novamente.</p>';
+      btn.innerHTML = "Tentar novamente";
+      btn.disabled = false;
+    }
   };
 
   // Drag & Drop
